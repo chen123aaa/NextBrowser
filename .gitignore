@@ -1,0 +1,11 @@
+data/*.db
+.env
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+desktop/test.db
+desktop/*.db
+j.txt
+j2.txt
+s.html

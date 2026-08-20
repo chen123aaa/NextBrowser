@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: https: http:;" />
+  <title>Myflow</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="../node_modules/lucide/dist/umd/lucide.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Myflow</div>
+    <nav class="tabs">
+      <button class="tab active" data-view="dashboard" id="tab-dashboard">仪表盘</button>
+      <button class="tab" data-view="canvas" id="tab-canvas">画布</button>
+    </nav>
+    <div class="topbar-right">
+      <span id="canvas-hint" class="canvas-hint hidden"></span>
+      <button class="btn primary" id="add-site-btn">添加站点</button>
+    </div>
+  </header>
+
+  <!-- ============ 仪表盘视图 ============ -->
+  <section id="dashboard-view" class="view">
+    <div class="toolbar">
+      <input id="search" class="search" type="text" placeholder="搜索" />
+      <select id="category-filter" class="select">
+        <option value="全部分类">全部分类</option>
+      </select>
+    </div>
+    <div id="card-grid" class="card-grid"></div>
+    <div id="empty-state" class="empty hidden">暂无站点，点击右上角添加</div>
+  </section>
+
+  <!-- ============ 画布视图 ============ -->
+  <section id="canvas-view" class="view hidden">
+    <div id="canvas" class="canvas">
+      <div id="track-viewport" class="track-viewport">
+        <div id="windows" class="track"></div>
+        <div id="canvas-empty" class="canvas-empty hidden">
+          <div class="ce-title">这里还是空的</div>
+          <div class="ce-sub">在画布中打开的中转站会显示在这里，可左右滚动查看多个站点</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 添加/编辑 弹窗 ============ -->
+  <div id="modal-mask" class="modal-mask hidden">
+    <div class="modal" id="edit-modal">
+      <div class="modal-head">
+        <span id="edit-title">添加站点</span>
+        <button class="icon-btn" id="edit-close" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body">
+        <label>名称<input id="f-name" type="text" placeholder="如 superapi" /></label>
+        <label>地址<input id="f-url" type="text" placeholder="https://..." /></label>
+        <div class="row2">
+          <label>分类<input id="f-category" type="text" placeholder="未分类" /></label>
+          <label>标签<input id="f-tags" type="text" placeholder="逗号分隔" /></label>
+        </div>
+        <label>备注<input id="f-notes" type="text" /></label>
+        <div class="accounts-head">
+          <span>账号（可选，仅本地存储）</span>
+          <button class="btn small" id="add-account-btn">+ 账号</button>
+        </div>
+        <div id="accounts-list" class="accounts-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="edit-cancel">取消</button>
+        <button class="btn primary" id="edit-save">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 凭据 弹窗 ============ -->
+  <div id="cred-mask" class="modal-mask hidden">
+    <div class="modal small">
+      <div class="modal-head">
+        <span id="cred-title">凭据</span>
+        <button class="icon-btn" id="cred-close" title="关闭">✕</button>
+      </div>
+      <div class="modal-body" id="cred-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
