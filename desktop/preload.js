@@ -9,5 +9,6 @@ contextBridge.exposeInMainWorld('nextbrowser', {
   getLayout: () => ipcRenderer.invoke('nextbrowser:getLayout'),
   saveLayout: (data) => ipcRenderer.invoke('nextbrowser:saveLayout', data),
   openExternal: (url) => ipcRenderer.invoke('nextbrowser:openExternal', url),
-  clearSession: (siteId) => ipcRenderer.invoke('nextbrowser:clearSession', siteId),
+  clearSession: (partition) => ipcRenderer.invoke('nextbrowser:clearSession', partition),
+  capture: () => ipcRenderer.invoke('nextbrowser:capture'),
 });

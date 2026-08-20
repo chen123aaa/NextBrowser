@@ -11,6 +11,42 @@
   --radius: 10px;
 }
 
+/* ---------- light theme ---------- */
+html[data-theme="light"] {
+  --bg: #f4f5f7;
+  --bg-2: #ffffff;
+  --bg-3: #eef0f4;
+  --border: #d9dce3;
+  --text: #1b1e26;
+  --text-dim: #6a7280;
+  --accent: #3b82f6;
+  --accent-2: #2f6bd6;
+  --danger: #e5534b;
+}
+html[data-theme="light"] .canvas {
+  background: radial-gradient(circle at 50% 40%, #e9ebf0 0%, #dde0e6 100%);
+}
+html[data-theme="light"] .bwindow {
+  border-color: #d9dce3;
+  box-shadow: 0 10px 30px rgba(30, 40, 60, .14);
+}
+html[data-theme="light"] .bwindow.focus {
+  border-color: var(--accent);
+  box-shadow: 0 14px 40px rgba(30, 40, 60, .18);
+}
+html[data-theme="light"] .btn:hover,
+html[data-theme="light"] .card:hover {
+  border-color: #c2c7d1;
+}
+html[data-theme="light"] .bwindow .bw-body { background: #ffffff; }
+
+/* theme-switch circular reveal overlay */
+.theme-reveal {
+  position: fixed; inset: 0; z-index: 9999;
+  pointer-events: none;
+  will-change: clip-path;
+}
+
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body {

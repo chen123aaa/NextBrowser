@@ -686,6 +686,79 @@ function closeModal() {
   $('#cred-mask').classList.add('hidden');
 }
 
+/* ---------------- theme ---------------- */
+const THEME_KEY = 'nextbrowser-theme';
+function currentTheme() { return document.documentElement.dataset.theme || 'dark'; }
+
+function updateThemeIcon() {
+  const btn = $('#theme-toggle'); if (!btn) return;
+  const name = currentTheme() === 'light' ? 'sun' : 'moon';
+  btn.innerHTML = `<i data-lucide="${name}"></i>`;
+  if (window.lucide) lucide.createIcons();
+}
+
+// Animate a growing transparent hole (mask) in the snapshot overlay, centered
+// on the click point — revealing the new-themed content beneath from the click.
+function animateReveal(ov, X, Y, R, dur, done) {
+  const t0 = performance.now();
+  const ease = t => 1 - Math.pow(1 - t, 3); // easeOutCubic
+  const step = now => {
+    const t = Math.min(1, (now - t0) / dur);
+    const r = ease(t) * R;
+    const edge = Math.max(0, r - 7);
+    ov.style.webkitMaskImage =
+      `radial-gradient(circle at ${X}px ${Y}px, transparent 0px, transparent ${edge}px, black ${r}px, black 100%)`;
+    ov.style.maskImage = ov.style.webkitMaskImage;
+    if (t < 1) requestAnimationFrame(step);
+    else { ov.remove(); done && done(); }
+  };
+  requestAnimationFrame(step);
+}
+
+// Switch theme. With animated=true, capture the OLD screen as a snapshot on top,
+// switch the real app to the NEW theme beneath, then punch a hole in the snapshot
+// at the click point and grow it — so the new theme's actual content spreads
+// outward from the click instead of a flat color blob covering everything.
+async function applyTheme(theme, animated, cx, cy) {
+  if (currentTheme() === theme) return;
+  if (!animated || !window.nextbrowser.capture) {
+    document.documentElement.dataset.theme = theme;
+    updateThemeIcon();
+    return;
+  }
+  const dataUrl = await window.nextbrowser.capture();
+  if (!dataUrl) {
+    document.documentElement.dataset.theme = theme;
+    updateThemeIcon();
+    return;
+  }
+  const w = window.innerWidth, h = window.innerHeight;
+  const X = (cx == null) ? w / 2 : cx;
+  const Y = (cy == null) ? h / 2 : cy;
+  const R = Math.hypot(Math.max(X, w - X), Math.max(Y, h - Y)) + 2;
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:9999;pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:cover;';
+  ov.style.backgroundImage = `url(${dataUrl})`;
+  document.body.appendChild(ov);
+  // switch the real app to the target theme underneath the snapshot
+  document.documentElement.dataset.theme = theme;
+  updateThemeIcon();
+  animateReveal(ov, X, Y, R, 520, () => {});
+}
+
+function initTheme() {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved) document.documentElement.dataset.theme = saved;
+  updateThemeIcon();
+  $('#theme-toggle').addEventListener('click', e => {
+    const target = currentTheme() === 'dark' ? 'light' : 'dark';
+    const r = e.currentTarget.getBoundingClientRect();
+    applyTheme(target, true, r.left + r.width / 2, r.top + r.height / 2);
+    localStorage.setItem(THEME_KEY, target);
+  });
+}
+
 /* ---------------- init ---------------- */
 bindGlobal();
+initTheme();
 load();

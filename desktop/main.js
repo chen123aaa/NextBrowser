@@ -198,6 +198,16 @@ ipcMain.handle('nextbrowser:clearSession', async (e, partition) => {
   } catch (err) { console.error(err); return false; }
 });
 
+// Capture the current window contents as a data URL — used to snapshot the old
+// theme so the circular theme-switch reveal can mask it away from the click point.
+ipcMain.handle('nextbrowser:capture', async () => {
+  try {
+    const win = BrowserWindow.getAllWindows()[0];
+    const img = await win.webContents.capturePage();
+    return img.isEmpty() ? null : img.toDataURL();
+  } catch (err) { console.error('capture error:', err); return null; }
+});
+
 app.whenReady().then(async () => {
   initSqlJs({ locateFile: f => path.join(__dirname, 'node_modules', 'sql.js', 'dist', f) })
     .then(S => {
