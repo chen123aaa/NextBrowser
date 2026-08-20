@@ -7,12 +7,16 @@ const state = {
   view: 'dashboard',
   category: '全部分类',
   search: '',
-  windows: {},       // siteId -> { siteId, el, wv }
-  openOrder: [],     // array of siteId in order (left -> right)
-  focusedId: null,   // currently focused card
+  windows: {},       // winId -> { id, siteId, site, el, wv, w, h }
+  openOrder: [],     // array of winId in order (left -> right)
+  focusedId: null,   // currently focused card (winId)
   trackZoom: 1,
+  winSeq: 0,         // counter for unique window ids
   editingId: null,
 };
+
+// Every window (including duplicates of the same site) gets a unique id.
+function newWinId(siteId) { return siteId + '.' + (++state.winSeq); }
 
 /* ---------------- data ---------------- */
 async function load() {
@@ -24,8 +28,13 @@ async function load() {
     if (lay.zoom) state.trackZoom = Math.min(2.5, Math.max(0.2, lay.zoom));
     (lay.windows || []).forEach(w => {
       const site = state.sites.find(s => s.id === (w.siteId || w));
-      if (site) addWindow(site, w.w || 0, w.h || 0);
+      if (site) addWindow(site, w.w || 0, w.h || 0, true, w.id || null);
     });
+    // seed the winId counter so new windows never collide with restored ones
+    const seqs = (lay.windows || [])
+      .map(w => w.id && +String(w.id).split('.').pop())
+      .filter(n => !isNaN(n));
+    if (seqs.length) state.winSeq = Math.max(...seqs);
   }
   updateCanvasEmpty();
   renderCanvasHint();
@@ -36,13 +45,14 @@ function saveLayoutSoon() {
   saveLayoutSoon._t = setTimeout(() => {
     window.nextbrowser.saveLayout({
       zoom: state.trackZoom,
-      windows: state.openOrder.map(siteId => {
-        const win = state.windows[siteId];
-        const o = { siteId };
+      windows: state.openOrder.map(winId => {
+        const win = state.windows[winId];
+        if (!win) return null;
+        const o = { id: winId, siteId: win.siteId };
         if (win.w) o.w = Math.round(win.w);
         if (win.h) o.h = Math.round(win.h);
         return o;
-      })
+      }).filter(Boolean)
     });
   }, 400);
 }
@@ -103,8 +113,15 @@ function renderDashboard() {
 }
 
 /* ---------------- canvas windows ---------------- */
-function addWindow(site, w, h) {
-  if (state.windows[site.id]) { bringFront(site.id); return; }
+// forceNew=true always creates a new window (used for duplicates + restoring
+// layout); forceNew=false (dashboard "打开") brings an existing window forward.
+function addWindow(site, w, h, forceNew, restoreId) {
+  if (!forceNew) {
+    const existing = Object.values(state.windows).find(win => win.siteId === site.id);
+    if (existing) { bringFront(existing.id); return; }
+  }
+  const id = restoreId || newWinId(site.id);
+  const partition = `persist:win-${id}`;
 
   const el = document.createElement('div');
   el.className = 'bwindow';
@@ -113,6 +130,7 @@ function addWindow(site, w, h) {
     <div class="bar">
       <span class="bw-name">${esc(site.name)}</span>
       <span class="bw-url" title="${esc(site.url)}">${esc(site.url)}</span>
+      <button class="icon-btn" data-act="copy" title="复制窗口" aria-label="复制窗口"><i data-lucide="copy"></i></button>
       <button class="icon-btn" data-act="reload" title="重新加载" aria-label="重新加载"><i data-lucide="refresh-cw"></i></button>
       <button class="icon-btn" data-act="external" title="在系统浏览器打开" aria-label="在系统浏览器打开"><i data-lucide="external-link"></i></button>
       <button class="icon-btn" data-act="clear" title="清除该站点登录" aria-label="清除该站点登录"><i data-lucide="eraser"></i></button>
@@ -123,21 +141,36 @@ function addWindow(site, w, h) {
     </div>
     <div class="resize" title="拖动调整大小"></div>`;
 
-  // create webview with dedicated partition -> per-station login isolation
+  // create webview with its own unique partition -> each window (incl. copies)
+  // keeps an independent login session, so copies can log into different accounts
   const wv = document.createElement('webview');
   wv.setAttribute('src', site.url);
-  wv.setAttribute('partition', `persist:station-${site.id}`);
+  wv.setAttribute('partition', partition);
   wv.setAttribute('allowpopups', '');
   el.querySelector('.bw-body').appendChild(wv);
 
-  state.windows[site.id] = { siteId: site.id, el, wv, w: w || 0, h: h || 0 };
-  state.openOrder.push(site.id);
+  state.windows[id] = { id, siteId: site.id, site, partition, el, wv, w: w || 0, h: h || 0 };
+  state.openOrder.push(id);
   $('#windows').appendChild(el);
   refreshIcons();
-  bindWindowEvents(site.id);
-  bindWebview(site.id);
-  bringFront(site.id);
+  bindWindowEvents(id);
+  bindWebview(id);
+  bringFront(id);
   layoutTrack();
+  saveLayoutSoon();
+  return id;
+}
+
+// Duplicate a window into an identical new one (same site/session), placed
+// right after the original — no "副本" label, just another window.
+function copyWindow(id) {
+  const w = state.windows[id]; if (!w) return;
+  const newId = addWindow(w.site, w.w, w.h, true);
+  const srcIdx = state.openOrder.indexOf(id);
+  state.openOrder.splice(state.openOrder.indexOf(newId), 1);
+  state.openOrder.splice(srcIdx + 1, 0, newId);
+  bringFront(newId);
+  positionCards(true);
   saveLayoutSoon();
 }
 
@@ -187,6 +220,92 @@ function bindWebview(id) {
   w.wv.addEventListener('did-stop-loading', () => {
     const t = w.el.querySelector('.loading-tint'); if (t) t.classList.add('hidden');
   });
+  w.wv.addEventListener('dom-ready', () => installAutofill(id));
+}
+
+// Install an in-page "click the login field → pick an account" dropdown.
+// Injected into the webview on every dom-ready (page context is reset on
+// navigation). The dropdown lists the station's stored accounts; picking one
+// fills the username + password fields (Vue/React friendly via input/change).
+function installAutofill(id) {
+  const w = state.windows[id]; if (!w || !w.wv) return;
+  const site = w.site;
+  const accounts = ((site && site.accounts) || [])
+    .filter(a => a.username && a.password)
+    .map(a => ({ label: a.label || '', username: a.username, password: a.password }));
+  if (!accounts.length) return;
+
+  const script = `(() => {
+    if (window.__nbAutofillInstalled) return;
+    window.__nbAutofillInstalled = true;
+    const ACCOUNTS = ${JSON.stringify(accounts)};
+    const host = document.createElement('div');
+    host.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const st = document.createElement('style');
+    st.textContent = '.nb-dd{position:fixed;min-width:200px;max-width:280px;background:#1e2430;border:1px solid #3a4157;border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.55);font:13px/1.4 system-ui,sans-serif;color:#e6e9f0;overflow:hidden;display:none;padding:4px;box-sizing:border-box}.nb-title{padding:6px 8px;color:#8b93a7;font-size:11px;letter-spacing:.4px;text-transform:uppercase;border-bottom:1px solid #2c3244;margin-bottom:4px}.nb-item{padding:8px 10px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nb-item:hover{background:#2c3244}.nb-u{font-weight:600}.nb-l{color:#8b93a7;font-size:11px;margin-left:6px}.nb-empty{padding:8px 10px;color:#8b93a7}';
+    shadow.appendChild(st);
+    const dd = document.createElement('div');
+    dd.className = 'nb-dd';
+    shadow.appendChild(dd);
+    document.documentElement.appendChild(host);
+    let target = null;
+    function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+    function render(){
+      if(!ACCOUNTS.length){ dd.innerHTML = '<div class="nb-empty">没有可用账号</div>'; return; }
+      var html = '<div class="nb-title">填入账号</div>';
+      for(var i=0;i<ACCOUNTS.length;i++){ var a=ACCOUNTS[i]; html += '<div class="nb-item" data-i="'+i+'"><span class="nb-u">'+esc(a.username)+'</span>'+(a.label?'<span class="nb-l">'+esc(a.label)+'</span>':'')+'</div>'; }
+      dd.innerHTML = html;
+    }
+    render();
+    function isField(el){ return el && el.tagName === 'INPUT' && ['text','email','tel','password',''].indexOf((el.type||'').toLowerCase()) >= 0; }
+    function showNear(el){
+      var r = el.getBoundingClientRect();
+      var w = Math.min(280, Math.max(200, window.innerWidth - r.left - 14));
+      dd.style.width = w + 'px';
+      var left = Math.max(8, r.left);
+      var top = r.bottom + 6;
+      dd.style.display = 'block';
+      if (top + dd.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - dd.offsetHeight - 6);
+      dd.style.left = left + 'px';
+      dd.style.top = top + 'px';
+    }
+    document.addEventListener('focusin', function(e){
+      var el = e.target;
+      if (!isField(el) || !document.querySelector('input[type=password]')) { dd.style.display='none'; return; }
+      target = el;
+      showNear(el);
+    }, true);
+    document.addEventListener('mousedown', function(e){ if(!host.contains(e.target)) dd.style.display='none'; }, true);
+    window.addEventListener('scroll', function(){ dd.style.display='none'; }, true);
+    window.addEventListener('resize', function(){ dd.style.display='none'; }, true);
+    dd.addEventListener('mousedown', function(e){
+      e.preventDefault(); e.stopPropagation();
+      var item = e.target.closest ? e.target.closest('.nb-item') : null;
+      if(!item) return;
+      var acct = ACCOUNTS[+item.getAttribute('data-i')];
+      if(!acct) return;
+      fill(acct);
+      dd.style.display='none';
+    });
+    function setVal(el, v){ var s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; s.call(el, v); el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); }
+    function fill(acct){
+      var pw = (target && target.type==='password') ? target : null;
+      if(!pw) pw = (target && target.closest('form')) ? target.closest('form').querySelector('input[type=password]') : null;
+      if(!pw) pw = document.querySelector('input[type=password]');
+      if(!pw) return;
+      var user = (target && target.type!=='password') ? target : null;
+      if(!user){
+        var form = pw.closest('form');
+        user = form ? form.querySelector('input[type=text],input[type=email],input[type=tel],input:not([type])') : null;
+        if(!user){ var all = Array.prototype.slice.call(document.querySelectorAll('input')); var idx = all.indexOf(pw); user = all.slice(0,idx).reverse().find(function(i){ return /(user|name|email|account|login|phone)/i.test((i.name||'')+(i.id||'')); }); }
+        if(!user) user = document.querySelector('input[type=text],input[type=email],input:not([type])');
+      }
+      setVal(pw, acct.password);
+      if(user) setVal(user, acct.username);
+    }
+  })()`;
+  w.wv.executeJavaScript(script).catch(() => {});
 }
 
 function updateCanvasEmpty() {
@@ -212,9 +331,10 @@ function bindWindowEvents(id) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
     if (act === 'close') closeWindow(id);
+    else if (act === 'copy') copyWindow(id);
     else if (act === 'reload') w.wv.reload();
-    else if (act === 'external') window.nextbrowser.openExternal(state.sites.find(s => s.id === id)?.url);
-    else if (act === 'clear') window.nextbrowser.clearSession(id);
+    else if (act === 'external') window.nextbrowser.openExternal(w.site.url);
+    else if (act === 'clear') window.nextbrowser.clearSession(w.partition);
   });
 
   // per-card free resize (drag the bottom-right handle)

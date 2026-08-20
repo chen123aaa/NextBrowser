@@ -191,10 +191,9 @@ ipcMain.handle('nextbrowser:openExternal', (e, url) => {
   return true;
 });
 
-ipcMain.handle('nextbrowser:clearSession', async (e, siteId) => {
+ipcMain.handle('nextbrowser:clearSession', async (e, partition) => {
   try {
-    const p = `persist:station-${siteId}`;
-    await session.fromPartition(p).clearStorageData();
+    await session.fromPartition(partition).clearStorageData();
     return true;
   } catch (err) { console.error(err); return false; }
 });
