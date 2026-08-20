@@ -1,4 +1,4 @@
-"""启动 Myflow 后端：仪表盘 API 在 :8000，每卡独立代理端口 8182..8281。"""
+"""启动 NextBrowser 后端：仪表盘 API 在 :8000，每卡独立代理端口 8182..8281。"""
 import asyncio
 import uvicorn
 

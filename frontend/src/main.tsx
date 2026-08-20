@@ -109,7 +109,7 @@ function App() {
   const categories = [...new Set(sites.map((site) => site.category))];
 
   return <main>
-    <header className="topbar"><div className="topbar-left"><h1>Myflow</h1><nav className="view-switch"><button className={view === "dashboard" ? "active" : ""} onClick={() => setView("dashboard")}><LayoutGrid size={15} />仪表盘</button><button className={view === "browse" ? "active" : ""} onClick={() => setView("browse")}><Globe size={15} />浏览</button></nav></div><button className="primary add-button" onClick={() => setEditing({ ...blank })}><Plus size={17} />添加站点</button></header>
+    <header className="topbar"><div className="topbar-left"><h1>NextBrowser</h1><nav className="view-switch"><button className={view === "dashboard" ? "active" : ""} onClick={() => setView("dashboard")}><LayoutGrid size={15} />仪表盘</button><button className={view === "browse" ? "active" : ""} onClick={() => setView("browse")}><Globe size={15} />浏览</button></nav></div><button className="primary add-button" onClick={() => setEditing({ ...blank })}><Plus size={17} />添加站点</button></header>
     {view === "dashboard" && <>
     <section className="toolbar"><input aria-label="搜索" placeholder="搜索平台、网址、备注" value={query} onChange={(e) => setQuery(e.target.value)} /><select aria-label="分类" value={category} onChange={(e) => setCategory(e.target.value)}><option value="">全部分类</option>{categories.map((value) => <option key={value}>{value}</option>)}</select></section>
     {notice && <div className="toast" role="status">{notice}</div>}

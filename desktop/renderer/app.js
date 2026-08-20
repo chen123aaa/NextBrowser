@@ -1,4 +1,4 @@
-/* Myflow 桌面端 — 渲染进程 */
+/* NextBrowser 桌面端 — 渲染进程 */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -16,8 +16,8 @@ const state = {
 
 /* ---------------- data ---------------- */
 async function load() {
-  state.sites = await window.myflow.list();
-  const lay = await window.myflow.getLayout();
+  state.sites = await window.nextbrowser.list();
+  const lay = await window.nextbrowser.getLayout();
   renderCategoryFilter();
   renderDashboard();
   if (lay) {
@@ -34,7 +34,7 @@ async function load() {
 function saveLayoutSoon() {
   clearTimeout(saveLayoutSoon._t);
   saveLayoutSoon._t = setTimeout(() => {
-    window.myflow.saveLayout({
+    window.nextbrowser.saveLayout({
       zoom: state.trackZoom,
       windows: state.openOrder.map(siteId => {
         const win = state.windows[siteId];
@@ -175,14 +175,6 @@ function defaultTrackSize(viewport) {
 }
 
 function layoutTrack() {
-  const viewport = $('#track-viewport');
-  const cards = state.openOrder.map(id => state.windows[id]).filter(Boolean);
-  const z = state.trackZoom;
-  const def = defaultTrackSize(viewport);
-  cards.forEach(win => {
-    win.el.style.width = `${(win.w || def.w) * z}px`;
-    win.el.style.height = `${(win.h || def.h) * z}px`;
-  });
   positionCards(false);
   updateFocus();
 }
@@ -221,8 +213,8 @@ function bindWindowEvents(id) {
     if (!act) return;
     if (act === 'close') closeWindow(id);
     else if (act === 'reload') w.wv.reload();
-    else if (act === 'external') window.myflow.openExternal(state.sites.find(s => s.id === id)?.url);
-    else if (act === 'clear') window.myflow.clearSession(id);
+    else if (act === 'external') window.nextbrowser.openExternal(state.sites.find(s => s.id === id)?.url);
+    else if (act === 'clear') window.nextbrowser.clearSession(id);
   });
 
   // per-card free resize (drag the bottom-right handle)
@@ -346,21 +338,79 @@ function targetIndexFromRefs(mouseX, refs) {
 // Electron to reload the page.
 function positionCards(animate) {
   const viewport = $('#track-viewport');
-  const cards = state.openOrder.map(id => state.windows[id]).filter(Boolean);
   const z = state.trackZoom;
   const gap = 18 * z;
+  const def = defaultTrackSize(viewport);
+  const items = state.openOrder.map(id => state.windows[id]).filter(Boolean).map(win => ({
+    win,
+    w: (win.w || def.w) * z,
+    h: (win.h || def.h) * z
+  }));
   let x = 0;
-  let totalW = 0;
-  cards.forEach(win => {
-    const cw = win.el.offsetWidth;
-    win.el.style.transition = animate
+  items.forEach(it => { it.x = x; x += it.w + gap; });
+  items.forEach(it => {
+    it.win.el.style.width = `${it.w}px`;
+    it.win.el.style.height = `${it.h}px`;
+    it.win.el.style.transition = animate
       ? 'transform 260ms cubic-bezier(.22,.61,.36,1)'
       : 'none';
-    win.el.style.transform = `translateX(${x}px)`;
-    x += cw + gap;
-    totalW += cw + gap;
+    it.win.el.style.transform = `translateX(${it.x}px)`;
   });
-  $('#windows').style.width = `${Math.max(viewport.clientWidth, totalW - gap + 48)}px`;
+  const totalW = items.length ? x - gap : 0;
+  $('#windows').style.width = `${Math.max(viewport.clientWidth, totalW + 48)}px`;
+  placeDividers(items, gap);
+}
+
+// Vertical splitters between adjacent cards. Dragging one re-balances the width
+// of the two neighbouring cards (their total width stays constant, so the rest
+// of the track doesn't move).
+function placeDividers(items, gap) {
+  const track = $('#windows');
+  $$('.track-divider', track).forEach(d => d.remove());
+  for (let i = 0; i < items.length - 1; i++) {
+    const boundary = items[i].x + items[i].w + gap / 2;
+    const div = document.createElement('div');
+    div.className = 'track-divider';
+    div.style.left = `${boundary - 6.5}px`;
+    track.appendChild(div);
+    bindDivider(div, i);
+  }
+}
+
+function bindDivider(div, i) {
+  div.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const z = state.trackZoom;
+    const def = defaultTrackSize($('#track-viewport'));
+    const wA = state.windows[state.openOrder[i]];
+    const wB = state.windows[state.openOrder[i + 1]];
+    const startX = e.clientX;
+    const startAw = wA.w || def.w;
+    const sumW = (wA.w || def.w) + (wB.w || def.w);
+    div.classList.add('dragging');
+    div.setPointerCapture && div.setPointerCapture(e.pointerId);
+
+    const move = ev => {
+      let a = startAw + (ev.clientX - startX) / z;
+      a = Math.max(180, Math.min(sumW - 180, a));
+      wA.w = Math.round(a);
+      wB.w = Math.round(sumW - a);
+      layoutTrack();
+      saveLayoutSoon();
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+      div.classList.remove('dragging');
+    };
+    const up = () => cleanup();
+    // capture-phase + pointer capture so release over a <webview> still ends the drag
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+  });
 }
 
 /* ---------------- horizontal track ---------------- */
@@ -453,9 +503,9 @@ async function saveEdit() {
   if (!data.url) { alert('请填写站点地址'); return; }
   if (state.editingId) {
     data.id = state.editingId;
-    await window.myflow.update(data);
+    await window.nextbrowser.update(data);
   } else {
-    await window.myflow.create(data);
+    await window.nextbrowser.create(data);
   }
   closeModal();
   await load();
@@ -503,9 +553,9 @@ function bindGlobal() {
     const act = btn.dataset.act;
     if (act === 'open') { switchView('canvas'); addWindow(site); }
     else if (act === 'edit') openEdit(site);
-    else if (act === 'del') { if (confirm(`删除「${site.name}」？`)) { await window.myflow.remove(id); await load(); } }
+    else if (act === 'del') { if (confirm(`删除「${site.name}」？`)) { await window.nextbrowser.remove(id); await load(); } }
     else if (act === 'cred') openCreds(site);
-    else if (act === 'fav') { site.is_favorite = !site.is_favorite; await window.myflow.update(site); await load(); }
+    else if (act === 'fav') { site.is_favorite = !site.is_favorite; await window.nextbrowser.update(site); await load(); }
   });
 
   bindCanvas();

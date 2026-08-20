@@ -102,7 +102,7 @@ function createWindow() {
     minWidth: 900, minHeight: 600,
     show: false,
     backgroundColor: '#0d0f14',
-    title: 'Myflow',
+    title: 'NextBrowser',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -133,9 +133,9 @@ function createWindow() {
 }
 
 // ---- IPC ----
-ipcMain.handle('myflow:list', () => queryAll());
+ipcMain.handle('nextbrowser:list', () => queryAll());
 
-ipcMain.handle('myflow:create', (e, data) => {
+ipcMain.handle('nextbrowser:create', (e, data) => {
   const t = now();
   db.run('INSERT INTO sites(name,url,notes,category,tags,is_favorite,accounts,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
     [data.name || '', data.url || '', data.notes || '', data.category || '未分类',
@@ -145,7 +145,7 @@ ipcMain.handle('myflow:create', (e, data) => {
   return db.exec('SELECT last_insert_rowid()')[0].values[0][0];
 });
 
-ipcMain.handle('myflow:update', (e, data) => {
+ipcMain.handle('nextbrowser:update', (e, data) => {
   const t = now();
   db.run('UPDATE sites SET name=?,url=?,notes=?,category=?,tags=?,is_favorite=?,accounts=?,updated_at=? WHERE id=?',
     [data.name, data.url, data.notes || '', data.category || '未分类',
@@ -155,13 +155,13 @@ ipcMain.handle('myflow:update', (e, data) => {
   return true;
 });
 
-ipcMain.handle('myflow:delete', (e, id) => {
+ipcMain.handle('nextbrowser:delete', (e, id) => {
   db.run('DELETE FROM sites WHERE id=?', [id]);
   persist();
   return true;
 });
 
-ipcMain.handle('myflow:duplicate', (e, id) => {
+ipcMain.handle('nextbrowser:duplicate', (e, id) => {
   const list = queryAll();
   const src = list.find(s => s.id === id);
   if (!src) return null;
@@ -174,24 +174,24 @@ ipcMain.handle('myflow:duplicate', (e, id) => {
 });
 
 // canvas layout persistence
-ipcMain.handle('myflow:getLayout', () => {
+ipcMain.handle('nextbrowser:getLayout', () => {
   const r = db.exec('SELECT data FROM layout WHERE id=1');
   if (!r.length) return null;
   try { return JSON.parse(r[0].values[0][0]); } catch (e) { return null; }
 });
 
-ipcMain.handle('myflow:saveLayout', (e, data) => {
+ipcMain.handle('nextbrowser:saveLayout', (e, data) => {
   db.run('INSERT OR REPLACE INTO layout(id,data) VALUES(1,?)', [JSON.stringify(data)]);
   persist();
   return true;
 });
 
-ipcMain.handle('myflow:openExternal', (e, url) => {
+ipcMain.handle('nextbrowser:openExternal', (e, url) => {
   if (url && /^https?:/i.test(url)) shell.openExternal(url);
   return true;
 });
 
-ipcMain.handle('myflow:clearSession', async (e, siteId) => {
+ipcMain.handle('nextbrowser:clearSession', async (e, siteId) => {
   try {
     const p = `persist:station-${siteId}`;
     await session.fromPartition(p).clearStorageData();

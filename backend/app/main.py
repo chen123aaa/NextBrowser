@@ -129,7 +129,7 @@ api_app = FastAPI(title="API Relay Portal", version="0.1.0")
 api_app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 _favicon_cache: dict[str, tuple[str, bytes] | None] = {}
-_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Myflow/1.0"}
+_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NextBrowser/1.0"}
 
 
 def _http_get(url: str):
@@ -260,7 +260,7 @@ def reorder(data: ReorderIn, s: Session = Depends(db)):
 
 
 # ==================== 代理应用 (proxy_app, :8182~:8281) ====================
-proxy_app = FastAPI(title="Myflow Proxy", version="0.1.0")
+proxy_app = FastAPI(title="NextBrowser Proxy", version="0.1.0")
 _proxy_clients: dict[int, httpx.AsyncClient] = {}
 _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
 

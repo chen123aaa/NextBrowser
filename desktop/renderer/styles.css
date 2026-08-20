@@ -177,6 +177,21 @@ body {
   opacity: .92; transform: rotate(1.2deg);
 }
 
+/* vertical splitter between adjacent cards */
+.track-divider {
+  position: absolute; top: 0; bottom: 0; width: 13px;
+  margin-left: -6.5px; cursor: col-resize; z-index: 8;
+}
+.track-divider::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 50%;
+  width: 3px; margin-left: -1.5px; border-radius: 2px;
+  background: rgba(255,255,255,.08);
+  transition: background .15s ease;
+}
+.track-divider:hover::after, .track-divider.dragging::after {
+  background: var(--accent);
+}
+
 /* ---------- modal ---------- */
 .modal-mask {
   position: fixed; inset: 0; background: rgba(0,0,0,.5);
