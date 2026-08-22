@@ -4,7 +4,9 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
 const state = {
   sites: [],
+  flows: [],          // [{ id, name }] custom groups
   view: 'dashboard',
+  activeFlow: '全部', // '全部' | '默认' | flow name — used by dashboard & canvas
   category: '全部分类',
   search: '',
   windows: {},       // winId -> { id, siteId, site, el, wv, w, h }
@@ -15,18 +17,40 @@ const state = {
   editingId: null,
 };
 
+// Which flow a site belongs to (empty string is stored as 默认).
+function flowNameOf(site) { return (site && site.flow) || '默认'; }
+
+// Ordered list of flow names shown in the sidebar / switcher: 全部, 默认, then
+// each custom flow.
+function flowNames() {
+  const custom = state.flows.map(f => f.name).filter(n => n && n !== '默认');
+  return ['全部', '默认', ...custom];
+}
+
 // Every window (including duplicates of the same site) gets a unique id.
 function newWinId(siteId) { return siteId + '.' + (++state.winSeq); }
 
 /* ---------------- data ---------------- */
 async function load() {
   state.sites = await window.nextbrowser.list();
+  state.flows = await window.nextbrowser.listFlows();
   const lay = await window.nextbrowser.getLayout();
   renderCategoryFilter();
+  renderFlowsSidebar();
+  renderFlowSelect();
   renderDashboard();
   if (lay) {
-    if (lay.zoom) state.trackZoom = Math.min(2.5, Math.max(0.2, lay.zoom));
+    if (lay.zoom) {
+      state.trackZoom = Math.min(2.5, Math.max(0.01, lay.zoom));
+      // Never restore a pathologically tiny zoom (left over from manual "infinite
+      // shrink") — otherwise every window loads as a ~9px spec and the resize
+      // handle is hypersensitive. Normalize it so the track opens at a sane size.
+      if (state.trackZoom < 0.3) state.trackZoom = 1;
+    }
+    const seenWin = new Set();
     (lay.windows || []).forEach(w => {
+      // guard against corrupted/legacy layouts that list the same window id twice
+      if (w.id) { if (seenWin.has(w.id)) return; seenWin.add(w.id); }
       const site = state.sites.find(s => s.id === (w.siteId || w));
       if (site) addWindow(site, w.w || 0, w.h || 0, true, w.id || null);
     });
@@ -45,14 +69,19 @@ function saveLayoutSoon() {
   saveLayoutSoon._t = setTimeout(() => {
     window.nextbrowser.saveLayout({
       zoom: state.trackZoom,
-      windows: state.openOrder.map(winId => {
-        const win = state.windows[winId];
-        if (!win) return null;
-        const o = { id: winId, siteId: win.siteId };
-        if (win.w) o.w = Math.round(win.w);
-        if (win.h) o.h = Math.round(win.h);
-        return o;
-      }).filter(Boolean)
+      windows: (() => {
+        const saved = [], seen = new Set();
+        state.openOrder.forEach(winId => {
+          const win = state.windows[winId];
+          if (!win || seen.has(winId)) return;
+          seen.add(winId);
+          const o = { id: winId, siteId: win.siteId };
+          if (win.w) o.w = Math.round(win.w);
+          if (win.h) o.h = Math.round(win.h);
+          saved.push(o);
+        });
+        return saved;
+      })()
     });
   }, 400);
 }
@@ -83,33 +112,99 @@ function filteredSites() {
   });
 }
 
+function cardHTML(s) {
+  const fav = s.is_favorite ? 'filled' : '';
+  return `
+    <div class="card" data-id="${s.id}" draggable="true">
+      <div class="card-head">
+        <div class="avatar">
+          <span class="avatar-letter">${esc(avatarChar(s.name))}</span>
+          <img src="${esc(faviconUrl(s.url))}" alt="" loading="lazy" onerror="this.remove()">
+        </div>
+        <div class="card-name" title="${esc(s.name)}">${esc(s.name)}</div>
+        <button class="icon-btn card-fav ${fav}" data-act="fav" title="${s.is_favorite ? '取消收藏' : '收藏'}" aria-label="${s.is_favorite ? '取消收藏' : '收藏'}"><i data-lucide="star"></i></button>
+      </div>
+      <div class="card-url" title="${esc(s.url)}">${esc(s.url)}</div>
+      <div class="card-badges">
+        <span class="badge cat">${esc(s.category || '未分类')}</span>
+        ${(s.tags || []).map(t => t ? `<span class="badge">${esc(t)}</span>` : '').join('')}
+      </div>
+      <div class="card-actions">
+        <button class="btn" data-act="open">打开</button>
+        <button class="btn" data-act="cred">凭据</button>
+        <button class="btn" data-act="edit">编辑</button>
+        <button class="btn" data-act="del">删除</button>
+      </div>
+    </div>`;
+}
+
 function renderDashboard() {
   const grid = $('#card-grid');
   const list = filteredSites();
-  $('#empty-state').classList.toggle('hidden', list.length > 0);
-  grid.innerHTML = list.map(s => {
-    const fav = s.is_favorite ? 'filled' : '';
+  $('#flow-title').textContent = state.activeFlow === '全部' ? '全部分组' : state.activeFlow;
+  const empty = $('#empty-state');
+
+  if (state.activeFlow === '全部') {
+    // Show every flow as a section so cards can be dragged between groups.
+    const names = flowNames().filter(n => n !== '全部');
+    let html = '';
+    names.forEach(n => {
+      const sites = list.filter(s => flowNameOf(s) === n);
+      if (!sites.length) return;
+      html += `
+        <div class="flow-section" data-drop-flow="${esc(n)}">
+          <div class="flow-sec-head">
+            <span class="flow-sec-name">${esc(n)} <span class="flow-count">${sites.length}</span></span>
+            <button class="btn btn-ghost" data-flow-open="${esc(n)}"><i data-lucide="play"></i>展开到画布</button>
+          </div>
+          <div class="card-grid-inner">${sites.map(cardHTML).join('')}</div>
+        </div>`;
+    });
+    grid.innerHTML = html || '';
+    empty.classList.toggle('hidden', list.length > 0);
+    empty.textContent = '暂无站点，点击右上角添加';
+  } else {
+    const sites = list.filter(s => flowNameOf(s) === state.activeFlow);
+    grid.innerHTML = sites.length
+      ? `<div class="card-grid-inner">${sites.map(cardHTML).join('')}</div>`
+      : '';
+    empty.classList.toggle('hidden', sites.length > 0);
+    empty.textContent = '此分组暂无站点，可从其他分组拖拽卡片到此';
+  }
+  refreshIcons();
+}
+
+function renderFlowsSidebar() {
+  const box = $('#flow-list');
+  box.innerHTML = flowNames().map(n => {
+    const count = n === '全部'
+      ? state.sites.length
+      : state.sites.filter(s => flowNameOf(s) === n).length;
+    const active = state.activeFlow === n;
+    const flow = n === '默认' ? null : state.flows.find(f => f.name === n);
     return `
-      <div class="card" data-id="${s.id}">
-        <div class="card-head">
-          <div class="avatar">${esc(avatarChar(s.name))}</div>
-          <div class="card-name" title="${esc(s.name)}">${esc(s.name)}</div>
-          <button class="icon-btn card-fav ${fav}" data-act="fav" title="${s.is_favorite ? '取消收藏' : '收藏'}" aria-label="${s.is_favorite ? '取消收藏' : '收藏'}"><i data-lucide="star"></i></button>
-        </div>
-        <div class="card-url" title="${esc(s.url)}">${esc(s.url)}</div>
-        <div class="card-badges">
-          <span class="badge cat">${esc(s.category || '未分类')}</span>
-          ${(s.tags || []).map(t => t ? `<span class="badge">${esc(t)}</span>` : '').join('')}
-        </div>
-        <div class="card-actions">
-          <button class="btn" data-act="open">打开</button>
-          <button class="btn" data-act="cred">凭据</button>
-          <button class="btn" data-act="edit">编辑</button>
-          <button class="btn" data-act="del">删除</button>
+      <div class="flow-item ${active ? 'active' : ''}" data-drop-flow="${esc(n)}">
+        <button class="flow-name" data-flow-select="${esc(n)}">${esc(n)}<span class="flow-count">${count}</span></button>
+        <div class="flow-actions">
+          <button class="icon-btn flow-open" data-flow-open="${esc(n)}" title="展开到画布" aria-label="展开到画布"><i data-lucide="play"></i></button>
+          ${flow ? `
+            <button class="icon-btn flow-edit" data-flow-edit="${flow.id}" title="重命名" aria-label="重命名"><i data-lucide="pencil"></i></button>
+            <button class="icon-btn flow-del" data-flow-del="${flow.id}" title="删除" aria-label="删除"><i data-lucide="trash-2"></i></button>` : ''}
         </div>
       </div>`;
-  }).join('');
+  }).join('') || '<div class="fs-empty">暂无分组</div>';
   refreshIcons();
+}
+
+function renderFlowSelect() {
+  // canvas bottom-left flow switcher
+  const sel = $('#canvas-flow-select');
+  sel.innerHTML = flowNames().map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  sel.value = state.activeFlow;
+  // edit-modal flow dropdown
+  const ff = $('#f-flow');
+  ff.innerHTML = '<option value="">默认</option>' +
+    state.flows.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
 }
 
 /* ---------------- canvas windows ---------------- */
@@ -120,8 +215,11 @@ function addWindow(site, w, h, forceNew, restoreId) {
     const existing = Object.values(state.windows).find(win => win.siteId === site.id);
     if (existing) { bringFront(existing.id); return; }
   }
-  const id = restoreId || newWinId(site.id);
+  // if a restoreId collides with an already-open window (corrupted layout), fall
+  // back to a fresh id rather than overwriting the existing card's state
+  const id = (restoreId && !state.windows[restoreId]) ? restoreId : newWinId(site.id);
   const partition = `persist:win-${id}`;
+  const def = defaultTrackSize($('#track-viewport'));
 
   const el = document.createElement('div');
   el.className = 'bwindow';
@@ -130,6 +228,7 @@ function addWindow(site, w, h, forceNew, restoreId) {
     <div class="bar">
       <span class="bw-name">${esc(site.name)}</span>
       <span class="bw-url" title="${esc(site.url)}">${esc(site.url)}</span>
+      <span class="bw-zoom hidden" title="页面缩放"></span>
       <button class="icon-btn" data-act="copy" title="复制窗口" aria-label="复制窗口"><i data-lucide="copy"></i></button>
       <button class="icon-btn" data-act="reload" title="重新加载" aria-label="重新加载"><i data-lucide="refresh-cw"></i></button>
       <button class="icon-btn" data-act="external" title="在系统浏览器打开" aria-label="在系统浏览器打开"><i data-lucide="external-link"></i></button>
@@ -147,11 +246,12 @@ function addWindow(site, w, h, forceNew, restoreId) {
   wv.setAttribute('src', site.url);
   wv.setAttribute('partition', partition);
   wv.setAttribute('allowpopups', '');
+  wv.setAttribute('preload', new URL('../webview-preload.js', window.location.href).href);
   el.querySelector('.bw-body').appendChild(wv);
 
-  state.windows[id] = { id, siteId: site.id, site, partition, el, wv, w: w || 0, h: h || 0 };
-  state.openOrder.push(id);
-  $('#windows').appendChild(el);
+  state.windows[id] = { id, siteId: site.id, site, partition, el, wv, w: w || def.w, h: h || def.h, zoom: 1 };
+  if (!state.openOrder.includes(id)) state.openOrder.push(id);
+  $('#track-scale').appendChild(el);
   refreshIcons();
   bindWindowEvents(id);
   bindWebview(id);
@@ -199,8 +299,14 @@ function closeWindow(id) {
 }
 
 function defaultTrackSize(viewport) {
-  const availableW = Math.max(360, viewport.clientWidth - 48);
-  const availableH = Math.max(300, viewport.clientHeight - 48);
+  // When the canvas view is hidden (app loads on the dashboard), clientWidth is
+  // 0, which would collapse every restored window to the tiny minimum. Fall back
+  // to the window size so restored windows get their real full size from the
+  // start — no "small now, big after I click" jump.
+  const vw = viewport.clientWidth || window.innerWidth;
+  const vh = viewport.clientHeight || window.innerHeight;
+  const availableW = Math.max(360, vw - 48);
+  const availableH = Math.max(300, vh - 48);
   return {
     w: Math.max(420, Math.min(760, availableW * 0.72)),
     h: Math.max(300, Math.min(760, availableH - 20))
@@ -220,7 +326,46 @@ function bindWebview(id) {
   w.wv.addEventListener('did-stop-loading', () => {
     const t = w.el.querySelector('.loading-tint'); if (t) t.classList.add('hidden');
   });
-  w.wv.addEventListener('dom-ready', () => installAutofill(id));
+  w.wv.addEventListener('dom-ready', () => {
+    installAutofill(id);
+    // re-apply this window's content zoom after a navigation reloads the page
+    try { w.wv.setZoomFactor(w.zoom || 1); } catch (_) {}
+    refreshZoomBadge(id);
+  });
+
+  // Browser-like features per window:
+  //  - Ctrl + wheel  → zoom the page content of THIS window only
+  //  - F12          → open DevTools in a separate (detached) window
+  // The actual input interception happens in the MAIN process (before-input-event
+  // never fires on a guest webContents from the renderer, and even the raw
+  // input-event must be captured on the guest); it forwards (webContentsId,
+  // factor) here so we can apply zoom + update the badge.
+  try { w.wvId = w.wv.getWebContentsId(); } catch (_) { w.wvId = null; }
+  w.wv.addEventListener('dom-ready', () => {
+    try { w.wvId = w.wv.getWebContentsId(); } catch (_) {}
+  });
+}
+
+// Zoom the content of a single window (browser-style page zoom, independent of
+// the canvas "photo" zoom).
+function zoomWindow(id, factor) {
+  const w = state.windows[id]; if (!w || !w.wv) return;
+  let next = (w.zoom || 1) * factor;
+  next = Math.max(0.25, Math.min(5, next));
+  w.zoom = next;
+  try { w.wv.setZoomFactor(next); } catch (_) {}
+  refreshZoomBadge(id);
+}
+
+// Show / update the zoom percentage in the window's top-right corner (only when
+// it differs from 100%).
+function refreshZoomBadge(id) {
+  const w = state.windows[id]; if (!w) return;
+  const badge = w.el && w.el.querySelector('.bw-zoom');
+  if (!badge) return;
+  const z = w.zoom || 1;
+  badge.textContent = Math.round(z * 100) + '%';
+  badge.classList.toggle('hidden', Math.abs(z - 1) < 0.005);
 }
 
 // Install an in-page "click the login field → pick an account" dropdown.
@@ -316,6 +461,39 @@ function renderCanvasHint() {
   $('#canvas-hint').classList.toggle('hidden', Object.keys(state.windows).length === 0);
 }
 
+// Close every open canvas window at once (used when switching flows).
+function clearAllWindows() {
+  Object.values(state.windows).forEach(w => w.el.remove());
+  state.windows = {};
+  state.openOrder = [];
+  state.focusedId = null;
+  layoutTrack();
+  updateCanvasEmpty();
+  renderCanvasHint();
+}
+
+// Open every site in a flow on the canvas (replacing whatever is there).
+function openFlowOnCanvas(flowName) {
+  clearAllWindows();
+  // Reset an abnormally tiny zoom (e.g. left over from manual "infinite shrink")
+  // back to normal scale — otherwise every window renders as a ~9px spec piling
+  // up at the origin, and the resize handle becomes hypersensitive (dx/z). A
+  // sane zoom that the user deliberately set is left untouched.
+  if (state.trackZoom < 0.3) state.trackZoom = 1;
+  const vp = $('#track-viewport');
+  if (vp) { vp.scrollLeft = 0; vp.scrollTop = 0; }
+  const sites = flowName === '全部'
+    ? state.sites
+    : state.sites.filter(s => flowNameOf(s) === flowName);
+  sites.forEach(s => addWindow(s, 0, 0, true));
+  updateCanvasEmpty();
+  renderCanvasHint();
+  state.activeFlow = flowName;
+  renderFlowSelect();
+  renderFlowsSidebar();
+  switchView('canvas');
+}
+
 /* ---------------- window actions ---------------- */
 function bindWindowEvents(id) {
   const w = state.windows[id]; if (!w) return;
@@ -340,22 +518,47 @@ function bindWindowEvents(id) {
   // per-card free resize (drag the bottom-right handle)
   const resize = w.el.querySelector('.resize');
   const viewport = $('#track-viewport');
+  let dragging = false, growing = false;
+  let curX = 0, lastX = 0, lastY = 0;
   resize.addEventListener('pointerdown', e => {
     e.stopPropagation();
     bringFront(id);
     const z = state.trackZoom;
-    const def = defaultTrackSize(viewport);
-    const baseW = w.w || def.w;
-    const baseH = w.h || def.h;
-    const startX = e.clientX, startY = e.clientY;
+    lastX = curX = e.clientX; lastY = e.clientY;
+    dragging = true; growing = false;
     resize.setPointerCapture && resize.setPointerCapture(e.pointerId);
+    // Continuous auto-scroll driven by requestAnimationFrame, NOT by pointermove.
+    // pointermove stops firing the moment the cursor holds still, so a
+    // pointermove-driven scroll stalls at the screen edge. With rAF, holding the
+    // cursor at the right edge keeps scrolling AND growing the card forever.
+    const step = () => {
+      if (!dragging) return;
+      const vp = viewport.getBoundingClientRect();
+      const EDGE = 48;
+      const rate = (curX - (vp.right - EDGE)) / EDGE;
+      if (growing && rate > 0) {
+        const before = viewport.scrollLeft;
+        viewport.scrollLeft += rate * 22;
+        const actual = viewport.scrollLeft - before;
+        if (actual > 0) w.w += actual / z;
+        layoutTrack();
+        saveLayoutSoon();
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
     const move = ev => {
-      w.w = Math.max(320, baseW + (ev.clientX - startX) / z);
-      w.h = Math.max(220, baseH + (ev.clientY - startY) / z);
+      curX = ev.clientX;
+      const dx = curX - lastX;
+      if (dx > 0) growing = true; else if (dx < 0) growing = false;
+      if (dx !== 0) { w.w = Math.max(320, w.w + dx / z); lastX = curX; }
+      const dy = ev.clientY - lastY;
+      if (dy !== 0) { w.h = Math.max(220, w.h + dy / z); lastY = ev.clientY; }
       layoutTrack();
       saveLayoutSoon();
     };
     const up = () => {
+      dragging = false;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
     };
@@ -459,12 +662,15 @@ function targetIndexFromRefs(mouseX, refs) {
 function positionCards(animate) {
   const viewport = $('#track-viewport');
   const z = state.trackZoom;
-  const gap = 18 * z;
+  const gap = 18;
   const def = defaultTrackSize(viewport);
+  // Card sizes and positions are computed at their REAL (unscaled) values — the
+  // zoom is applied to the whole board via transform: scale() on #track-scale,
+  // like zooming a photo. No card property changes and nothing reflows.
   const items = state.openOrder.map(id => state.windows[id]).filter(Boolean).map(win => ({
     win,
-    w: (win.w || def.w) * z,
-    h: (win.h || def.h) * z
+    w: win.w || def.w,
+    h: win.h || def.h
   }));
   let x = 0;
   items.forEach(it => { it.x = x; x += it.w + gap; });
@@ -477,7 +683,15 @@ function positionCards(animate) {
     it.win.el.style.transform = `translateX(${it.x}px)`;
   });
   const totalW = items.length ? x - gap : 0;
-  $('#windows').style.width = `${Math.max(viewport.clientWidth, totalW + 48)}px`;
+  // Uniform "photo" zoom of the entire board.
+  const scaleEl = $('#track-scale');
+  scaleEl.style.transformOrigin = '0 0';
+  scaleEl.style.transform = `scale(${z})`;
+  // Size the scroll container to the SCALED content so the scrollbar matches
+  // what's visually visible after the transform.
+  const scaledW = (totalW + 48) * z;
+  const minW = viewport.clientWidth + viewport.scrollLeft;
+  $('#windows').style.width = `${Math.max(minW, scaledW)}px`;
   placeDividers(items, gap);
 }
 
@@ -485,7 +699,7 @@ function positionCards(animate) {
 // of the two neighbouring cards (their total width stays constant, so the rest
 // of the track doesn't move).
 function placeDividers(items, gap) {
-  const track = $('#windows');
+  const track = $('#track-scale');
   $$('.track-divider', track).forEach(d => d.remove());
   for (let i = 0; i < items.length - 1; i++) {
     const boundary = items[i].x + items[i].w + gap / 2;
@@ -540,7 +754,7 @@ function bindCanvas() {
     e.preventDefault();
     if (e.ctrlKey) {
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-      state.trackZoom = Math.min(2.5, Math.max(0.2, state.trackZoom * factor));
+      state.trackZoom = Math.min(2.5, Math.max(0.01, state.trackZoom * factor));
       layoutTrack();
       saveLayoutSoon();
       return;
@@ -565,6 +779,7 @@ function openEdit(site) {
   $('#f-name').value = site ? site.name : '';
   $('#f-url').value = site ? site.url : '';
   $('#f-category').value = site ? (site.category === '未分类' ? '' : site.category) : '';
+  $('#f-flow').value = site ? (site.flow || '') : (state.activeFlow === '全部' ? '' : state.activeFlow);
   $('#f-tags').value = site ? (site.tags || []).join(', ') : '';
   $('#f-notes').value = site ? (site.notes || '') : '';
   const accts = site ? (site.accounts || []) : [];
@@ -615,12 +830,13 @@ async function saveEdit() {
     name: $('#f-name').value.trim() || '未命名',
     url: $('#f-url').value.trim(),
     category: $('#f-category').value.trim() || '未分类',
+    flow: $('#f-flow').value.trim(),
     tags: $('#f-tags').value.split(/[,，]/).map(t => t.trim()).filter(Boolean),
     notes: $('#f-notes').value.trim(),
     accounts: collectAccounts(),
     is_favorite: state.editingId ? (state.sites.find(s => s.id === state.editingId)?.is_favorite || false) : false,
   };
-  if (!data.url) { alert('请填写站点地址'); return; }
+  if (!data.url) { await askDialog({ title: '提示', msg: '请填写站点地址', okText: '知道了' }); return; }
   if (state.editingId) {
     data.id = state.editingId;
     await window.nextbrowser.update(data);
@@ -673,18 +889,287 @@ function bindGlobal() {
     const act = btn.dataset.act;
     if (act === 'open') { switchView('canvas'); addWindow(site); }
     else if (act === 'edit') openEdit(site);
-    else if (act === 'del') { if (confirm(`删除「${site.name}」？`)) { await window.nextbrowser.remove(id); await load(); } }
+    else if (act === 'del') {
+      const ok = await askDialog({ title: '删除站点', msg: `确定删除「${site.name}」？`, okText: '删除' });
+      if (ok) { await window.nextbrowser.remove(id); await load(); }
+    }
     else if (act === 'cred') openCreds(site);
     else if (act === 'fav') { site.is_favorite = !site.is_favorite; await window.nextbrowser.update(site); await load(); }
   });
 
   bindCanvas();
+  bindDialog();
+
+  // ---- flows: sidebar actions ----
+  $('#flow-add').addEventListener('click', async () => {
+    const name = await askDialog({ title: '新建分组', input: true, placeholder: '分组名称', okText: '创建' });
+    if (!name) return;
+    await window.nextbrowser.createFlow(name);
+    await load();
+  });
+  $('#flow-list').addEventListener('click', async e => {
+    const sel = e.target.closest('[data-flow-select]');
+    if (sel) { state.activeFlow = sel.dataset.flowSelect; renderFlowsSidebar(); renderFlowSelect(); renderDashboard(); return; }
+    const open = e.target.closest('[data-flow-open]');
+    if (open) { openFlowOnCanvas(open.dataset.flowOpen); return; }
+    const edit = e.target.closest('[data-flow-edit]');
+    if (edit) {
+      const flow = state.flows.find(f => f.id === +edit.dataset.flowEdit);
+      const name = await askDialog({ title: '重命名分组', input: true, placeholder: '分组名称', value: flow ? flow.name : '', okText: '保存' });
+      if (!name) return;
+      await window.nextbrowser.renameFlow(flow.id, name);
+      if (state.activeFlow === flow.name) state.activeFlow = name;
+      await load();
+      return;
+    }
+    const del = e.target.closest('[data-flow-del]');
+    if (del) {
+      const flow = state.flows.find(f => f.id === +del.dataset.flowDel);
+      if (!flow) return;
+      const ok = await askDialog({ title: '删除分组', msg: `确定删除「${flow.name}」？其下站点将移回「默认」。`, okText: '删除' });
+      if (!ok) return;
+      await window.nextbrowser.deleteFlow(flow.id);
+      if (state.activeFlow === flow.name) state.activeFlow = '全部';
+      await load();
+      return;
+    }
+  });
+  // "展开到画布" inside grouped dashboard sections
+  $('#card-grid').addEventListener('click', e => {
+    const open = e.target.closest('[data-flow-open]');
+    if (open) openFlowOnCanvas(open.dataset.flowOpen);
+  });
+  // canvas bottom-left flow switcher
+  $('#canvas-flow-select').addEventListener('change', e => {
+    state.activeFlow = e.target.value;
+    openFlowOnCanvas(e.target.value);
+  });
+
+  // ---- drag a card onto a flow to move it ----
+  $('#card-grid').addEventListener('dragstart', e => {
+    const card = e.target.closest('.card');
+    if (!card) return;
+    e.dataTransfer.setData('text/plain', card.dataset.id);
+    e.dataTransfer.effectAllowed = 'move';
+    card.classList.add('dragging');
+  });
+  $('#card-grid').addEventListener('dragend', e => {
+    const c = e.target.closest('.card');
+    if (c) c.classList.remove('dragging');
+  });
+  document.addEventListener('dragover', e => {
+    const t = e.target.closest('[data-drop-flow]');
+    if (t) { e.preventDefault(); t.classList.add('drag-over'); e.dataTransfer.dropEffect = 'move'; }
+  });
+  document.addEventListener('dragleave', e => {
+    const t = e.target.closest('[data-drop-flow]');
+    if (t) t.classList.remove('drag-over');
+  });
+  document.addEventListener('drop', async e => {
+    const t = e.target.closest('[data-drop-flow]');
+    if (t) t.classList.remove('drag-over');
+    if (!t) return;
+    e.preventDefault();
+    const id = e.dataTransfer.getData('text/plain');
+    const site = state.sites.find(s => s.id === +id);
+    if (!site) return;
+    const flow = t.dataset.dropFlow;
+    if (flowNameOf(site) === flow) return;
+    site.flow = flow === '默认' ? '' : flow;
+    await window.nextbrowser.update(site);
+    await load();
+  });
+
+  $('#settings-btn').addEventListener('click', openSettings);
+  $('#settings-close').addEventListener('click', closeSettings);
+  $('#settings-mask').addEventListener('click', e => { if (e.target.id === 'settings-mask') closeSettings(); });
+  $('#hist-scan').addEventListener('click', scanHistory);
+  $('#hist-search').addEventListener('input', e => renderHistList(e.target.value));
+  $('#hist-import').addEventListener('click', importSelected);
+  $('#hist-all').addEventListener('change', selectAllHist);
+  $('#hist-clear').addEventListener('click', clearHistSelection);
+  $('#hist-list').addEventListener('change', updateHistCount);
 }
 
 function closeModal() {
   $('#modal-mask').classList.add('hidden');
   $('#cred-mask').classList.add('hidden');
 }
+
+/* ---- custom dialog (Electron lacks prompt/confirm/alert) ---- */
+let dlgResolve = null;
+function askDialog({ title = '提示', msg = '', input = false, placeholder = '', value = '', okText = '确定' }) {
+  return new Promise(res => {
+    dlgResolve = res;
+    $('#dlg-title').textContent = title;
+    $('#dlg-msg').textContent = msg;
+    $('#dlg-msg').style.display = msg ? '' : 'none';
+    $('#dlg-input').style.display = input ? '' : 'none';
+    $('#dlg-input').placeholder = placeholder;
+    $('#dlg-input').value = value || '';
+    $('#dlg-ok').textContent = okText;
+    $('#dlg-mask').classList.remove('hidden');
+    refreshIcons();
+    if (input) setTimeout(() => $('#dlg-input').focus(), 30);
+  });
+}
+function settleDlg(v) {
+  $('#dlg-mask').classList.add('hidden');
+  const r = dlgResolve; dlgResolve = null;
+  if (r) r(v);
+}
+function bindDialog() {
+  $('#dlg-ok').addEventListener('click', () => {
+    const inputVisible = $('#dlg-input').style.display !== 'none';
+    settleDlg(inputVisible ? ($('#dlg-input').value.trim() || null) : true);
+  });
+  $('#dlg-cancel').addEventListener('click', () => settleDlg(null));
+  $('#dlg-close').addEventListener('click', () => settleDlg(null));
+  $('#dlg-mask').addEventListener('click', e => { if (e.target.id === 'dlg-mask') settleDlg(null); });
+  $('#dlg-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const inputVisible = $('#dlg-input').style.display !== 'none';
+      settleDlg(inputVisible ? ($('#dlg-input').value.trim() || null) : true);
+    } else if (e.key === 'Escape') settleDlg(null);
+  });
+}
+
+/* ---------------- settings / history import ---------------- */
+let histData = [];
+let histGrouped = [];
+let histFiltered = [];
+
+function hostnameOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } }
+function normalizeUrl(u) { try { const x = new URL(u); return x.hostname; } catch (e) { return u; } }
+function faviconUrl(u) { try { return 'https://' + new URL(u).hostname + '/favicon.ico'; } catch (e) { return ''; } }
+
+function relTime(ms) {
+  if (!ms) return '';
+  const diff = Date.now() - ms;
+  const m = 60000, h = 3600000, d = 86400000;
+  if (diff < m) return '刚刚';
+  if (diff < h) return Math.floor(diff / m) + ' 分钟前';
+  if (diff < d) return Math.floor(diff / h) + ' 小时前';
+  if (diff < 7 * d) return Math.floor(diff / d) + ' 天前';
+  const dt = new Date(ms);
+  return `${dt.getMonth() + 1}月${dt.getDate()}日`;
+}
+
+// Collapse raw URL history into one entry per domain (site-level), so the list
+// shows the sites you visit instead of every single page (kills the noise).
+function groupByHost(data) {
+  const map = new Map();
+  for (const h of data) {
+    const host = hostnameOf(h.url);
+    if (!host) continue;
+    const prev = map.get(host);
+    if (!prev) {
+      map.set(host, { host, title: h.title, url: h.url, lastVisit: h.lastVisit, visits: h.visits });
+    } else {
+      prev.visits += h.visits;
+      if (h.lastVisit > prev.lastVisit) {
+        prev.lastVisit = h.lastVisit;
+        if (h.title) prev.title = h.title;
+        prev.url = h.url;
+      }
+    }
+  }
+  return [...map.values()].sort((a, b) => b.lastVisit - a.lastVisit);
+}
+
+function openSettings() { $('#settings-mask').classList.remove('hidden'); refreshIcons(); }
+function closeSettings() { $('#settings-mask').classList.add('hidden'); }
+
+async function scanHistory() {
+  const b = $('#hist-browser').value;
+  $('#hist-info').textContent = '扫描中…';
+  $('#hist-count').textContent = '';
+  $('#hist-list').innerHTML = '<div class="hist-empty"><i data-lucide="loader-2" class="spin"></i>正在读取浏览器历史…</div>';
+  refreshIcons();
+  let res;
+  try { res = await window.nextbrowser.historyList(b); } catch (e) { res = null; }
+  histData = (res && res.items) || [];
+  histGrouped = groupByHost(histData);
+  $('#hist-info').textContent = res
+    ? `共 ${histGrouped.length} 个站点（${histData.length} 次访问记录）`
+    : '未找到该浏览器的历史记录';
+  renderHistList($('#hist-search').value);
+}
+
+function renderHistList(q) {
+  const listEl = $('#hist-list');
+  const ql = (q || '').trim().toLowerCase();
+  const existing = new Set(state.sites.map(s => normalizeUrl(s.url)));
+  const rows = histGrouped.filter(g =>
+    !ql || g.host.includes(ql) || g.title.toLowerCase().includes(ql) || g.url.toLowerCase().includes(ql));
+  if (!rows.length) {
+    listEl.innerHTML = '<div class="hist-empty">没有匹配的站点</div>';
+    histFiltered = [];
+    updateHistCount();
+    return;
+  }
+  histFiltered = rows;
+  listEl.innerHTML = rows.map(g => {
+    const exists = existing.has(g.host);
+    const time = relTime(g.lastVisit);
+    return `<label class="hist-row${exists ? ' ex' : ''}" title="${esc(g.url)}">
+      <input type="checkbox" data-url="${esc(g.url)}" ${exists ? 'disabled' : ''} />
+      <span class="hr-fav">
+        <span class="hr-letter">${esc((g.title || g.host).charAt(0).toUpperCase())}</span>
+        <img src="${esc(faviconUrl(g.url))}" alt="" loading="lazy" onerror="this.remove()" />
+      </span>
+      <span class="hr-main">
+        <span class="hr-top">
+          <span class="hr-title">${esc(g.title || g.host)}</span>
+          <span class="hr-host">${esc(g.host)}</span>
+        </span>
+        <span class="hr-url">${esc(g.url)}</span>
+      </span>
+      <span class="hr-meta">
+        <span class="hr-time">${exists ? '已存在' : esc(time)}</span>
+        <span class="hr-visits">${g.visits} 次</span>
+      </span>
+    </label>`;
+  }).join('');
+  updateHistCount();
+}
+
+function updateHistCount() {
+  const total = histFiltered.length;
+  const checked = $$('#hist-list input[type=checkbox]:checked').length;
+  const importable = $$('#hist-list input[type=checkbox]:not(:disabled)').length;
+  $('#hist-count').textContent = total ? `${total} 个站点 · 已选 ${checked}` : '';
+  $('#hist-all').checked = importable > 0 && checked === importable;
+}
+
+function selectAllHist() {
+  const on = $('#hist-all').checked;
+  $$('#hist-list input[type=checkbox]:not(:disabled)').forEach(c => c.checked = on);
+  updateHistCount();
+}
+
+function clearHistSelection() {
+  $$('#hist-list input[type=checkbox]:checked').forEach(c => c.checked = false);
+  updateHistCount();
+}
+
+async function importSelected() {
+  const checked = [...$$('#hist-list input[type=checkbox]:checked')].map(c => c.dataset.url);
+  if (!checked.length) { $('#hist-info').textContent = '请先勾选要导入的站点'; return; }
+  $('#hist-import').disabled = true;
+  let n = 0;
+  for (const url of checked) {
+    const g = histGrouped.find(x => x.url === url) || histData.find(x => x.url === url);
+    if (!g) continue;
+    const name = (g.title && g.title.trim()) ? g.title.trim().slice(0, 40) : hostnameOf(url);
+    try { await window.nextbrowser.create({ name, url }); n++; } catch (e) {}
+  }
+  await load();
+  $('#hist-import').disabled = false;
+  $('#hist-info').textContent = `已导入 ${n} 个站点`;
+  renderHistList($('#hist-search').value);
+}
+
 
 /* ---------------- theme ---------------- */
 const THEME_KEY = 'nextbrowser-theme';
@@ -695,6 +1180,15 @@ function updateThemeIcon() {
   const name = currentTheme() === 'light' ? 'sun' : 'moon';
   btn.innerHTML = `<i data-lucide="${name}"></i>`;
   if (window.lucide) lucide.createIcons();
+}
+
+// Sync Electron's native preferred color scheme with the app theme so webview
+// pages see the right `prefers-color-scheme` and auto-switch their own dark
+// theme when they support it (no forced color inversion).
+function syncNativeTheme() {
+  if (window.nextbrowser && window.nextbrowser.setNativeTheme) {
+    window.nextbrowser.setNativeTheme(currentTheme());
+  }
 }
 
 // Animate a growing transparent hole (mask) in the snapshot overlay, centered
@@ -724,12 +1218,14 @@ async function applyTheme(theme, animated, cx, cy) {
   if (!animated || !window.nextbrowser.capture) {
     document.documentElement.dataset.theme = theme;
     updateThemeIcon();
+    syncNativeTheme();
     return;
   }
   const dataUrl = await window.nextbrowser.capture();
   if (!dataUrl) {
     document.documentElement.dataset.theme = theme;
     updateThemeIcon();
+    syncNativeTheme();
     return;
   }
   const w = window.innerWidth, h = window.innerHeight;
@@ -743,6 +1239,7 @@ async function applyTheme(theme, animated, cx, cy) {
   // switch the real app to the target theme underneath the snapshot
   document.documentElement.dataset.theme = theme;
   updateThemeIcon();
+  syncNativeTheme();
   animateReveal(ov, X, Y, R, 520, () => {});
 }
 
@@ -750,6 +1247,7 @@ function initTheme() {
   const saved = localStorage.getItem(THEME_KEY);
   if (saved) document.documentElement.dataset.theme = saved;
   updateThemeIcon();
+  syncNativeTheme();
   $('#theme-toggle').addEventListener('click', e => {
     const target = currentTheme() === 'dark' ? 'light' : 'dark';
     const r = e.currentTarget.getBoundingClientRect();
@@ -762,3 +1260,13 @@ function initTheme() {
 bindGlobal();
 initTheme();
 load();
+
+// Main process forwards Ctrl+wheel page-zoom events for webviews here (they are
+// only capturable in the main process). Match the guest webContents id to the
+// owning window and zoom just that one, exactly like a browser.
+if (window.nextbrowser && window.nextbrowser.onZoomWheel) {
+  window.nextbrowser.onZoomWheel((wcId, factor) => {
+    const win = Object.values(state.windows).find(ww => ww.wvId === wcId);
+    if (win) zoomWindow(win.id, factor);
+  });
+}

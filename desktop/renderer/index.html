@@ -16,6 +16,7 @@
     </nav>
     <div class="topbar-right">
       <span id="canvas-hint" class="canvas-hint hidden"></span>
+      <button class="icon-btn" id="settings-btn" title="系统设置" aria-label="系统设置"><i data-lucide="settings"></i></button>
       <button class="icon-btn" id="theme-toggle" title="切换主题" aria-label="切换主题"><i data-lucide="moon"></i></button>
       <button class="btn primary" id="add-site-btn">添加站点</button>
     </div>
@@ -23,25 +24,41 @@
 
   <!-- ============ 仪表盘视图 ============ -->
   <section id="dashboard-view" class="view">
-    <div class="toolbar">
-      <input id="search" class="search" type="text" placeholder="搜索" />
-      <select id="category-filter" class="select">
-        <option value="全部分类">全部分类</option>
-      </select>
+    <div class="dash">
+      <aside class="flow-sidebar">
+        <div class="fs-title">分组 <span class="fs-sub">FLOWS</span></div>
+        <div id="flow-list" class="flow-list"></div>
+        <button class="btn fs-add" id="flow-add"><i data-lucide="plus"></i>新建分组</button>
+      </aside>
+      <div class="dash-main">
+        <div class="toolbar">
+          <input id="search" class="search" type="text" placeholder="搜索" />
+          <select id="category-filter" class="select">
+            <option value="全部分类">全部分类</option>
+          </select>
+        </div>
+        <div id="flow-title" class="flow-title">全部</div>
+        <div id="card-grid" class="card-grid"></div>
+        <div id="empty-state" class="empty hidden">暂无站点，点击右上角添加</div>
+      </div>
     </div>
-    <div id="card-grid" class="card-grid"></div>
-    <div id="empty-state" class="empty hidden">暂无站点，点击右上角添加</div>
   </section>
 
   <!-- ============ 画布视图 ============ -->
   <section id="canvas-view" class="view hidden">
     <div id="canvas" class="canvas">
       <div id="track-viewport" class="track-viewport">
-        <div id="windows" class="track"></div>
+        <div id="windows" class="track">
+          <div id="track-scale" class="track-scale"></div>
+        </div>
         <div id="canvas-empty" class="canvas-empty hidden">
           <div class="ce-title">这里还是空的</div>
           <div class="ce-sub">在画布中打开的中转站会显示在这里，可左右滚动查看多个站点</div>
         </div>
+      </div>
+      <div class="canvas-flowbar">
+        <i data-lucide="layers"></i>
+        <select id="canvas-flow-select" class="select"></select>
       </div>
     </div>
   </section>
@@ -57,7 +74,12 @@
         <label>名称<input id="f-name" type="text" placeholder="如 superapi" /></label>
         <label>地址<input id="f-url" type="text" placeholder="https://..." /></label>
         <div class="row2">
-          <label>分类<input id="f-category" type="text" placeholder="未分类" /></label>
+          <label>分组
+          <select id="f-flow" class="select">
+            <option value="">默认</option>
+          </select>
+        </label>
+        <label>分类<input id="f-category" type="text" placeholder="未分类" /></label>
           <label>标签<input id="f-tags" type="text" placeholder="逗号分隔" /></label>
         </div>
         <label>备注<input id="f-notes" type="text" /></label>
@@ -74,6 +96,24 @@
     </div>
   </div>
 
+  <!-- ============ 通用对话框 (替换 Electron 不支持的 prompt/confirm/alert) ============ -->
+  <div id="dlg-mask" class="modal-mask hidden">
+    <div class="modal small">
+      <div class="modal-head">
+        <span id="dlg-title">提示</span>
+        <button class="icon-btn" id="dlg-close" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body">
+        <div id="dlg-msg" class="dlg-msg"></div>
+        <input id="dlg-input" class="search" type="text" placeholder="" />
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="dlg-cancel">取消</button>
+        <button class="btn primary" id="dlg-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ============ 凭据 弹窗 ============ -->
   <div id="cred-mask" class="modal-mask hidden">
     <div class="modal small">
@@ -82,6 +122,52 @@
         <button class="icon-btn" id="cred-close" title="关闭">✕</button>
       </div>
       <div class="modal-body" id="cred-body"></div>
+    </div>
+  </div>
+
+  <!-- ============ 系统设置 ============ -->
+  <div id="settings-mask" class="modal-mask hidden">
+    <div class="modal settings">
+      <div class="modal-head">
+        <div class="sh-title">
+          <span id="settings-title">系统设置</span>
+          <span class="sh-sub">应用偏好 · 数据导入</span>
+        </div>
+        <button class="icon-btn" id="settings-close" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-tabs">
+          <button class="set-tab active" data-settab="history">
+            <i data-lucide="history" class="set-tab-ic"></i>浏览器历史导入
+          </button>
+        </div>
+        <div id="set-history" class="set-panel">
+          <div class="hist-toolbar">
+            <select id="hist-browser" class="select">
+              <option value="edge">Microsoft Edge</option>
+              <option value="chrome">Google Chrome</option>
+            </select>
+            <button class="btn" id="hist-scan">
+              <i data-lucide="scan-line" class="btn-ic"></i>扫描
+            </button>
+            <input id="hist-search" class="search" type="text" placeholder="搜索标题或网址…" />
+          </div>
+          <div class="hist-head">
+            <label class="hist-all"><input type="checkbox" id="hist-all" /><span>全选</span></label>
+            <span id="hist-count" class="hist-count"></span>
+          </div>
+          <div id="hist-list" class="hist-list"></div>
+          <div class="hist-foot">
+            <span id="hist-info" class="hist-info"></span>
+            <div class="hist-actions">
+              <button class="btn" id="hist-clear">清空选择</button>
+              <button class="btn primary" id="hist-import">
+                <i data-lucide="download" class="btn-ic"></i>导入选中
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
