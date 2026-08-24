@@ -52,13 +52,18 @@
           <div id="track-scale" class="track-scale"></div>
         </div>
         <div id="canvas-empty" class="canvas-empty hidden">
-          <div class="ce-title">这里还是空的</div>
-          <div class="ce-sub">在画布中打开的中转站会显示在这里，可左右滚动查看多个站点</div>
+          <div class="ce-title">正在打开新画布</div>
+          <div class="ce-sub">正在加载默认搜索页…</div>
         </div>
       </div>
-      <div class="canvas-flowbar">
-        <i data-lucide="layers"></i>
-        <select id="canvas-flow-select" class="select"></select>
+      <div id="canvas-flow-wheel" class="canvas-flow-wheel" aria-label="Flow 转盘">
+        <div class="flow-wheel-trigger" title="切换 Flow" aria-label="切换 Flow" tabindex="0">
+          <i data-lucide="layers"></i>
+        </div>
+        <div class="flow-wheel-panel">
+          <div id="flow-wheel-items" class="flow-wheel-items"></div>
+        </div>
+        <div class="flow-wheel-hint"><i data-lucide="mouse"></i><span>滚动切换</span></div>
       </div>
     </div>
   </section>
@@ -76,7 +81,7 @@
         <div class="row2">
           <label>分组
           <select id="f-flow" class="select">
-            <option value="">默认</option>
+            <option value="画布首选项">画布首选项</option>
           </select>
         </label>
         <label>分类<input id="f-category" type="text" placeholder="未分类" /></label>

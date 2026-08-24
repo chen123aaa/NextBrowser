@@ -7,6 +7,17 @@ const initSqlJs = require('sql.js');
 // Ensure crisp rendering on high-DPI / scaled displays (Windows 150% etc.)
 app.commandLine.appendSwitch('high-dpi-support', '1');
 
+// When run as a background process (e.g. `npm start 2>&1` from a wrapper), the
+// stdout pipe can be closed by the parent while we're still writing — console.log
+// then throws EPIPE and kills the main process. Wrap the console writers so a
+// broken pipe is swallowed instead of crashing the app.
+['log', 'warn', 'error', 'info', 'debug'].forEach(m => {
+  const orig = console[m].bind(console);
+  console[m] = (...args) => {
+    try { orig(...args); } catch (e) { /* EPIPE / broken pipe — ignore */ }
+  };
+});
+
 const DB_DIR = () => path.join(app.getPath('userData'), 'data');
 const DB_FILE = () => path.join(DB_DIR(), 'app.db');
 
@@ -118,6 +129,8 @@ function createWindow() {
     show: false,
     backgroundColor: '#0d0f14',
     title: 'NextBrowser',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -374,6 +387,11 @@ ipcMain.handle('nextbrowser:historyList', (e, browser) => {
 });
 
 app.whenReady().then(async () => {
+  // Remove the default Electron menu (File/Edit/View/Window/Help) entirely —
+  // this is a product window, not a dev shell. autoHideMenuBar in createWindow
+  // is a second safety net; nulling the app menu makes Alt never show it.
+  Menu.setApplicationMenu(null);
+  app.setAppUserModelId('com.nextbrowser.desktop');
   initSqlJs({ locateFile: f => path.join(__dirname, 'node_modules', 'sql.js', 'dist', f) })
     .then(S => {
       SQL = S;

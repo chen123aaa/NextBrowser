@@ -2,14 +2,53 @@
   "name": "nextbrowser-desktop",
   "version": "0.1.0",
   "private": true,
+  "author": "Jayson",
   "description": "NextBrowser 桌面端 — 无限画布浏览器",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "dist": "electron-builder"
   },
   "dependencies": {
-    "electron": "^31.7.7",
     "lucide": "^1.33.0",
     "sql.js": "^1.14.2"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.nextbrowser.desktop",
+    "productName": "NextBrowser",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "webview-preload.js",
+      "renderer/**/*",
+      "build/icon.png",
+      "node_modules/sql.js/dist/**/*",
+      "node_modules/lucide/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NextBrowser",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    }
   }
 }

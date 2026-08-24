@@ -6,15 +6,19 @@ const state = {
   sites: [],
   flows: [],          // [{ id, name }] custom groups
   view: 'dashboard',
-  activeFlow: '全部', // '全部' | '默认' | flow name — used by dashboard & canvas
+  activeFlow: '全部', // dashboard filter or the currently selected custom canvas Flow
   category: '全部分类',
   search: '',
   windows: {},       // winId -> { id, siteId, site, el, wv, w, h }
   openOrder: [],     // array of winId in order (left -> right)
   focusedId: null,   // currently focused card (winId)
   trackZoom: 1,
+  lastCanvasFlow: null,   // persisted custom Flow selection for the canvas
+  canvasPreferredSiteIds: [],
+  canvasDefaultSiteId: null,
   winSeq: 0,         // counter for unique window ids
   editingId: null,
+  openingFlow: false,
 };
 
 // Which flow a site belongs to (empty string is stored as 默认).
@@ -24,7 +28,7 @@ function flowNameOf(site) { return (site && site.flow) || '默认'; }
 // each custom flow.
 function flowNames() {
   const custom = state.flows.map(f => f.name).filter(n => n && n !== '默认');
-  return ['全部', '默认', ...custom];
+  return ['全部', '画布首选项', ...custom];
 }
 
 // Every window (including duplicates of the same site) gets a unique id.
@@ -35,10 +39,6 @@ async function load() {
   state.sites = await window.nextbrowser.list();
   state.flows = await window.nextbrowser.listFlows();
   const lay = await window.nextbrowser.getLayout();
-  renderCategoryFilter();
-  renderFlowsSidebar();
-  renderFlowSelect();
-  renderDashboard();
   if (lay) {
     if (lay.zoom) {
       state.trackZoom = Math.min(2.5, Math.max(0.01, lay.zoom));
@@ -47,6 +47,16 @@ async function load() {
       // handle is hypersensitive. Normalize it so the track opens at a sane size.
       if (state.trackZoom < 0.3) state.trackZoom = 1;
     }
+    if (lay.lastCanvasFlow && state.flows.some(f => f.name === lay.lastCanvasFlow)) {
+      state.lastCanvasFlow = lay.lastCanvasFlow;
+    }
+    // Canvas membership is the ordinary Flow. Keep the old list only as a
+    // compatibility field; it must never decide which sites belong here.
+    state.canvasPreferredSiteIds = state.sites
+      .filter(s => flowNameOf(s) === '画布首选项')
+      .map(s => Number(s.id));
+    state.canvasDefaultSiteId = lay.canvasDefaultSiteId && state.canvasPreferredSiteIds.includes(Number(lay.canvasDefaultSiteId))
+      ? Number(lay.canvasDefaultSiteId) : (state.canvasPreferredSiteIds[0] || null);
     const seenWin = new Set();
     (lay.windows || []).forEach(w => {
       // guard against corrupted/legacy layouts that list the same window id twice
@@ -60,8 +70,17 @@ async function load() {
       .filter(n => !isNaN(n));
     if (seqs.length) state.winSeq = Math.max(...seqs);
   }
+  // Preferences are loaded above before the first render, so the sidebar count
+  // is correct on its initial paint instead of showing a transient zero.
+  renderCategoryFilter();
+  renderFlowsSidebar();
+  renderFlowSelect();
+  renderDashboard();
   updateCanvasEmpty();
   renderCanvasHint();
+  // Do NOT auto-restore the last Flow or any window on startup — the canvas is
+  // driven purely by 画布首选项 when the user clicks it, so nothing unexpected
+  // (like the previous Flow's sites) silently appears.
 }
 
 function saveLayoutSoon() {
@@ -69,11 +88,15 @@ function saveLayoutSoon() {
   saveLayoutSoon._t = setTimeout(() => {
     window.nextbrowser.saveLayout({
       zoom: state.trackZoom,
+      lastCanvasFlow: state.lastCanvasFlow,
+      canvasPreferredSiteIds: state.canvasPreferredSiteIds,
+      canvasDefaultSiteId: state.canvasDefaultSiteId,
       windows: (() => {
         const saved = [], seen = new Set();
         state.openOrder.forEach(winId => {
           const win = state.windows[winId];
           if (!win || seen.has(winId)) return;
+          if (String(win.siteId).startsWith('adhoc-')) return; // never persist temporary canvas pages
           seen.add(winId);
           const o = { id: winId, siteId: win.siteId };
           if (win.w) o.w = Math.round(win.w);
@@ -114,6 +137,7 @@ function filteredSites() {
 
 function cardHTML(s) {
   const fav = s.is_favorite ? 'filled' : '';
+  const isCanvasPref = state.activeFlow === '画布首选项';
   return `
     <div class="card" data-id="${s.id}" draggable="true">
       <div class="card-head">
@@ -127,6 +151,7 @@ function cardHTML(s) {
       <div class="card-url" title="${esc(s.url)}">${esc(s.url)}</div>
       <div class="card-badges">
         <span class="badge cat">${esc(s.category || '未分类')}</span>
+        ${isCanvasPref ? `<button class="badge pref-default-badge ${Number(state.canvasDefaultSiteId) === Number(s.id) ? 'selected' : ''}" data-act="canvas-default" title="${Number(state.canvasDefaultSiteId) === Number(s.id) ? '当前默认启动项' : '设为默认启动项'}">${Number(state.canvasDefaultSiteId) === Number(s.id) ? '默认启动' : '设为默认'}</button>` : ''}
         ${(s.tags || []).map(t => t ? `<span class="badge">${esc(t)}</span>` : '').join('')}
       </div>
       <div class="card-actions">
@@ -144,9 +169,15 @@ function renderDashboard() {
   $('#flow-title').textContent = state.activeFlow === '全部' ? '全部分组' : state.activeFlow;
   const empty = $('#empty-state');
 
-  if (state.activeFlow === '全部') {
+  if (state.activeFlow === '画布首选项') {
+    const sites = state.sites.filter(s => flowNameOf(s) === '画布首选项');
+    const prefMarkup = `<div class="card-grid-inner" data-canvas-pref-drop="true">${sites.map(cardHTML).join('')}</div>`;
+    grid.innerHTML = prefMarkup;
+    empty.classList.toggle('hidden', sites.length > 0);
+    empty.textContent = '暂无画布首选项，请从“全部”中拖入站点';
+  } else if (state.activeFlow === '全部') {
     // Show every flow as a section so cards can be dragged between groups.
-    const names = flowNames().filter(n => n !== '全部');
+    const names = flowNames().filter(n => n !== '全部' && n !== '画布首选项');
     let html = '';
     names.forEach(n => {
       const sites = list.filter(s => flowNameOf(s) === n);
@@ -179,11 +210,13 @@ function renderFlowsSidebar() {
   box.innerHTML = flowNames().map(n => {
     const count = n === '全部'
       ? state.sites.length
+      : n === '画布首选项'
+      ? state.sites.filter(s => flowNameOf(s) === '画布首选项').length
       : state.sites.filter(s => flowNameOf(s) === n).length;
     const active = state.activeFlow === n;
-    const flow = n === '默认' ? null : state.flows.find(f => f.name === n);
+    const flow = n === '默认' || n === '画布首选项' ? null : state.flows.find(f => f.name === n);
     return `
-      <div class="flow-item ${active ? 'active' : ''}" data-drop-flow="${esc(n)}">
+      <div class="flow-item ${active ? 'active' : ''} ${n === '画布首选项' ? 'canvas-pref-flow' : ''}" data-drop-flow="${esc(n)}" ${n === '画布首选项' ? 'data-canvas-pref-drop="true"' : ''}>
         <button class="flow-name" data-flow-select="${esc(n)}">${esc(n)}<span class="flow-count">${count}</span></button>
         <div class="flow-actions">
           <button class="icon-btn flow-open" data-flow-open="${esc(n)}" title="展开到画布" aria-label="展开到画布"><i data-lucide="play"></i></button>
@@ -197,14 +230,18 @@ function renderFlowsSidebar() {
 }
 
 function renderFlowSelect() {
-  // canvas bottom-left flow switcher
-  const sel = $('#canvas-flow-select');
-  sel.innerHTML = flowNames().map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-  sel.value = state.activeFlow;
+  // Canvas switcher only contains user-created flows. System buckets are
+  // dashboard filters, not persistent canvas groups.
+  const names = state.flows.map(f => f.name).filter(Boolean);
+  const box = $('#flow-wheel-items');
+  box.innerHTML = names.map(name => {
+    const count = state.sites.filter(s => flowNameOf(s) === name).length;
+    return `<button class="flow-wheel-item ${name === state.activeFlow ? 'active' : ''}" data-wheel-flow="${esc(name)}" title="切换到 ${esc(name)}" aria-label="切换到 ${esc(name)}"><span>${esc(name)}</span><small>${count}</small></button>`;
+  }).join('') || '<div class="flow-wheel-empty">暂无自定义 Flow</div>';
   // edit-modal flow dropdown
   const ff = $('#f-flow');
-  ff.innerHTML = '<option value="">默认</option>' +
-    state.flows.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
+  ff.innerHTML = '<option value="画布首选项">画布首选项</option>' +
+    state.flows.filter(f => f.name && f.name !== '画布首选项').map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
 }
 
 /* ---------------- canvas windows ---------------- */
@@ -218,7 +255,7 @@ function addWindow(site, w, h, forceNew, restoreId) {
   // if a restoreId collides with an already-open window (corrupted layout), fall
   // back to a fresh id rather than overwriting the existing card's state
   const id = (restoreId && !state.windows[restoreId]) ? restoreId : newWinId(site.id);
-  const partition = `persist:win-${id}`;
+  const partition = `persist:site-${site.id}`;
   const def = defaultTrackSize($('#track-viewport'));
 
   const el = document.createElement('div');
@@ -233,6 +270,7 @@ function addWindow(site, w, h, forceNew, restoreId) {
       <button class="icon-btn" data-act="reload" title="重新加载" aria-label="重新加载"><i data-lucide="refresh-cw"></i></button>
       <button class="icon-btn" data-act="external" title="在系统浏览器打开" aria-label="在系统浏览器打开"><i data-lucide="external-link"></i></button>
       <button class="icon-btn" data-act="clear" title="清除该站点登录" aria-label="清除该站点登录"><i data-lucide="eraser"></i></button>
+      <button class="icon-btn" data-act="fullscreen" title="全屏显示此网页" aria-label="全屏显示此网页"><i data-lucide="maximize-2"></i></button>
       <button class="icon-btn" data-act="close" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
     </div>
     <div class="bw-body">
@@ -240,8 +278,9 @@ function addWindow(site, w, h, forceNew, restoreId) {
     </div>
     <div class="resize" title="拖动调整大小"></div>`;
 
-  // create webview with its own unique partition -> each window (incl. copies)
-  // keeps an independent login session, so copies can log into different accounts
+  // Stable per-site partition (persist:site-<id>) so cookies survive webview
+  // recreation and app restarts — login state is kept indefinitely. Copies of
+  // the same site share one session.
   const wv = document.createElement('webview');
   wv.setAttribute('src', site.url);
   wv.setAttribute('partition', partition);
@@ -249,7 +288,7 @@ function addWindow(site, w, h, forceNew, restoreId) {
   wv.setAttribute('preload', new URL('../webview-preload.js', window.location.href).href);
   el.querySelector('.bw-body').appendChild(wv);
 
-  state.windows[id] = { id, siteId: site.id, site, partition, el, wv, w: w || def.w, h: h || def.h, zoom: 1 };
+  state.windows[id] = { id, siteId: site.id, site, flowName: flowNameOf(site), partition, el, wv, w: w || def.w, h: h || def.h, zoom: 1 };
   if (!state.openOrder.includes(id)) state.openOrder.push(id);
   $('#track-scale').appendChild(el);
   refreshIcons();
@@ -261,8 +300,44 @@ function addWindow(site, w, h, forceNew, restoreId) {
   return id;
 }
 
-// Duplicate a window into an identical new one (same site/session), placed
-// right after the original — no "副本" label, just another window.
+function startBlankCanvas() {
+  state.openingFlow = true;
+  state.activeFlow = null;
+  Object.values(state.windows).forEach(w => closeWindow(w.id));
+  const id = addAdhocWindow('https://www.jyshare.com/');
+  toggleWindowFullscreen(id);
+  switchView('canvas');
+  state.openingFlow = false;
+}
+
+// Open a temporary canvas page without creating a dashboard site.
+function addAdhocWindow(url) {
+  const parsed = new URL(url);
+  const site = {
+    id: `adhoc-${++state.winSeq}`, name: parsed.hostname, url,
+    flow: '__临时画布__', category: '临时', tags: [], notes: '', accounts: [], is_favorite: false
+  };
+  state.activeFlow = null;
+  addWindow(site, 0, 0, true);
+  updateCanvasEmpty();
+  renderCanvasHint();
+  return Object.keys(state.windows).find(id => state.windows[id].siteId === site.id);
+}
+// Toggle a single window to fill the canvas.
+function toggleWindowFullscreen(id) {
+  const w = state.windows[id];
+  if (!w) return;
+  const active = w.el.classList.toggle('canvas-window-fullscreen');
+  w.el.style.width = active ? '100%' : `${w.w || ''}px`;
+  w.el.style.height = active ? '100%' : `${w.h || ''}px`;
+  w.el.querySelector('[data-act="fullscreen"] i')?.setAttribute('data-lucide', active ? 'minimize-2' : 'maximize-2');
+  w.el.querySelector('[data-act="fullscreen"]')?.setAttribute('title', active ? '退出全屏' : '全屏显示此网页');
+  w.el.querySelector('[data-act="fullscreen"]')?.setAttribute('aria-label', active ? '退出全屏' : '全屏显示此网页');
+  refreshIcons();
+  layoutTrack();
+}
+
+// Duplicate a window into an identical new one.
 function copyWindow(id) {
   const w = state.windows[id]; if (!w) return;
   const newId = addWindow(w.site, w.w, w.h, true);
@@ -454,7 +529,8 @@ function installAutofill(id) {
 }
 
 function updateCanvasEmpty() {
-  $('#canvas-empty').classList.toggle('hidden', Object.keys(state.windows).length > 0);
+  const visibleCount = Object.values(state.windows).filter(w => !w.el.classList.contains('flow-hidden')).length;
+  $('#canvas-empty').classList.toggle('hidden', visibleCount > 0);
 }
 
 function renderCanvasHint() {
@@ -474,27 +550,55 @@ function clearAllWindows() {
 
 // Open every site in a flow on the canvas (replacing whatever is there).
 function openFlowOnCanvas(flowName) {
-  clearAllWindows();
-  // Reset an abnormally tiny zoom (e.g. left over from manual "infinite shrink")
-  // back to normal scale — otherwise every window renders as a ~9px spec piling
-  // up at the origin, and the resize handle becomes hypersensitive (dx/z). A
-  // sane zoom that the user deliberately set is left untouched.
-  if (state.trackZoom < 0.3) state.trackZoom = 1;
-  const vp = $('#track-viewport');
-  if (vp) { vp.scrollLeft = 0; vp.scrollTop = 0; }
-  const sites = flowName === '全部'
+  if (flowName === '画布首选项') {
+    // Explicitly requested: rebuild the canvas to the preference group's
+    // default startup site (other preference candidates stay in the group but
+    // are not opened).
+    state.openingFlow = true;
+    Object.values(state.windows).forEach(w => closeWindow(w.id));
+    const candidates = state.sites.filter(s => flowNameOf(s) === '画布首选项');
+    const defaultSite = candidates.find(s => Number(s.id) === Number(state.canvasDefaultSiteId)) || candidates[0];
+    if (defaultSite) {
+      addWindow(defaultSite, 0, 0, false);
+      const defaultWin = Object.values(state.windows).find(w => Number(w.siteId) === Number(defaultSite.id));
+      if (defaultWin) toggleWindowFullscreen(defaultWin.id);
+    }
+    state.openingFlow = false;
+    updateCanvasEmpty();
+    renderCanvasHint();
+    switchView('canvas');
+    return;
+  }
+  state.openingFlow = true;  // Keep every webview alive. Switching flows only changes which cards are
+  // visible; destroying/recreating webviews would reload sites and lose their
+  // in-memory page state.
+    const targets = flowName === '全部'
     ? state.sites
     : state.sites.filter(s => flowNameOf(s) === flowName);
-  sites.forEach(s => addWindow(s, 0, 0, true));
-  updateCanvasEmpty();
-  renderCanvasHint();
+  // Lazily create each site's webview only once. Existing windows stay alive.
+  targets.forEach(site => {
+    const alreadyOpen = Object.values(state.windows).some(w => w.siteId === site.id);
+    if (!alreadyOpen) addWindow(site, 0, 0, false);
+  });
+  // Remove windows belonging to system buckets when entering a custom Flow.
+  if (flowName !== '全部' && flowName !== '默认') {
+    Object.values(state.windows).filter(w => w.flowName === '默认').forEach(w => closeWindow(w.id));
+    Object.values(state.windows).filter(w => w.flowName === '全部').forEach(w => closeWindow(w.id));
+  }
+  Object.values(state.windows).forEach(w => {
+    const show = flowName === '全部' || w.flowName === flowName;
+    w.el.classList.toggle('flow-hidden', !show);
+  });
   state.activeFlow = flowName;
+  if (flowName !== '全部' && flowName !== '默认') state.lastCanvasFlow = flowName;
   renderFlowSelect();
   renderFlowsSidebar();
+  layoutTrack();
+  updateCanvasEmpty();
+  renderCanvasHint();
   switchView('canvas');
+  state.openingFlow = false;
 }
-
-/* ---------------- window actions ---------------- */
 function bindWindowEvents(id) {
   const w = state.windows[id]; if (!w) return;
   const bar = w.el.querySelector('.bar');
@@ -512,6 +616,7 @@ function bindWindowEvents(id) {
     else if (act === 'copy') copyWindow(id);
     else if (act === 'reload') w.wv.reload();
     else if (act === 'external') window.nextbrowser.openExternal(w.site.url);
+    else if (act === 'fullscreen') toggleWindowFullscreen(id);
     else if (act === 'clear') window.nextbrowser.clearSession(w.partition);
   });
 
@@ -662,12 +767,12 @@ function targetIndexFromRefs(mouseX, refs) {
 function positionCards(animate) {
   const viewport = $('#track-viewport');
   const z = state.trackZoom;
-  const gap = 18;
+  const gap = 22;
   const def = defaultTrackSize(viewport);
   // Card sizes and positions are computed at their REAL (unscaled) values — the
   // zoom is applied to the whole board via transform: scale() on #track-scale,
   // like zooming a photo. No card property changes and nothing reflows.
-  const items = state.openOrder.map(id => state.windows[id]).filter(Boolean).map(win => ({
+  const items = state.openOrder.map(id => state.windows[id]).filter(Boolean).filter(win => !win.el.classList.contains('flow-hidden')).map(win => ({
     win,
     w: win.w || def.w,
     h: win.h || def.h
@@ -702,23 +807,42 @@ function placeDividers(items, gap) {
   const track = $('#track-scale');
   $$('.track-divider', track).forEach(d => d.remove());
   for (let i = 0; i < items.length - 1; i++) {
+    // Center the handle on the boundary between window i and i+1. Uses the same
+    // layout math as positionCards (it.x = left edge, it.w = width), so it is
+    // correct even when the canvas is hidden. The CSS margin-left:-11px already
+    // centers the 22px-wide bar on the `left` value, so left is set to the
+    // boundary itself — do NOT subtract here or the handle lands on the left
+    // window's edge.
     const boundary = items[i].x + items[i].w + gap / 2;
     const div = document.createElement('div');
     div.className = 'track-divider';
-    div.style.left = `${boundary - 6.5}px`;
+    div.innerHTML = '<span class="td-grip"><i data-lucide="grip-vertical"></i></span>';
+    div.style.left = `${boundary}px`;
+    // Vertically center the grip on the two neighbouring windows, not on the
+    // full canvas height. Windows start at top:20px and are shorter than the
+    // board, so centering within the whole track would sit too low. Span only
+    // the window band and let flex center the grip inside it.
+    const hA = items[i].h, hB = items[i + 1].h;
+    const top = 20;
+    const bandH = Math.max(hA, hB);
+    div.style.top = `${top}px`;
+    div.style.bottom = 'auto';
+    div.style.height = `${bandH}px`;
     track.appendChild(div);
-    bindDivider(div, i);
+    // Bind to the ACTUAL window objects, not array indices. Hidden windows from
+    // other flows would otherwise shift the mapping and make dragging resize the
+    // wrong card (or feel reversed).
+    bindDivider(div, items[i].win, items[i + 1].win);
   }
+  refreshIcons();
 }
 
-function bindDivider(div, i) {
+function bindDivider(div, wA, wB) {
   div.addEventListener('pointerdown', e => {
     e.preventDefault();
     e.stopPropagation();
     const z = state.trackZoom;
     const def = defaultTrackSize($('#track-viewport'));
-    const wA = state.windows[state.openOrder[i]];
-    const wB = state.windows[state.openOrder[i + 1]];
     const startX = e.clientX;
     const startAw = wA.w || def.w;
     const sumW = (wA.w || def.w) + (wB.w || def.w);
@@ -767,6 +891,22 @@ function bindCanvas() {
 /* ---------------- view switching ---------------- */
 function switchView(v) {
   state.view = v;
+  if (v === 'canvas' && !state.openingFlow && Object.keys(state.windows).length === 0) {
+    // First entry into an empty canvas: open the configured default startup
+    // site. If windows already exist (e.g. an API flow), toggling back to the
+    // canvas must NOT tear them down — just show the view.
+    const candidates = state.sites
+      .filter(s => flowNameOf(s) === '画布首选项');
+    const defaultSite = candidates.find(s => Number(s.id) === Number(state.canvasDefaultSiteId)) || candidates[0];
+    if (defaultSite) {
+      state.openingFlow = true;
+      addWindow(defaultSite, 0, 0, false);
+      const defaultWin = Object.values(state.windows).find(w => Number(w.siteId) === Number(defaultSite.id));
+      if (defaultWin) toggleWindowFullscreen(defaultWin.id);
+      state.openingFlow = false;
+      updateCanvasEmpty();
+    }
+  }
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
   $('#dashboard-view').classList.toggle('hidden', v !== 'dashboard');
   $('#canvas-view').classList.toggle('hidden', v !== 'canvas');
@@ -847,7 +987,35 @@ async function saveEdit() {
   await load();
 }
 
-/* ---------------- bind events ---------------- */
+function openCanvasPreferences() {
+  const available = state.sites;
+  const selected = new Set(state.canvasPreferredSiteIds);
+  const body = available.length ? available.map(site => `
+    <label class="canvas-pref-row">
+      <input type="checkbox" data-canvas-pref-site="${site.id}" ${selected.has(site.id) ? 'checked' : ''}>
+      <input type="radio" name="canvas-pref-default" data-canvas-default="${site.id}" ${state.canvasDefaultSiteId === site.id ? 'checked' : ''} title="设为默认进入网站" aria-label="将 ${esc(site.name)} 设为默认进入网站">
+      <span class="canvas-pref-name">${esc(site.name)}</span><span class="canvas-pref-url">${esc(site.url)}</span>
+    </label>`).join('') : '<div class="empty">暂无站点</div>';
+  const dlg = document.createElement('div');
+  dlg.className = 'modal-mask';
+  dlg.innerHTML = `<div class="modal canvas-pref-modal"><div class="modal-head"><span>画布首选项</span><button class="icon-btn pref-close" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button></div><div class="modal-body"><div class="pref-note">点击“画布”时打开下方已选网页。可选择多个，并指定其中一个为默认网站。</div><div class="canvas-pref-list">${body}</div></div><div class="modal-foot"><button class="btn pref-cancel">取消</button><button class="btn primary pref-save">保存</button></div></div>`;
+  document.body.appendChild(dlg); refreshIcons();
+  const close = () => dlg.remove();
+  dlg.querySelector('.pref-close').onclick = close;
+  dlg.querySelector('.pref-cancel').onclick = close;
+  dlg.querySelector('.pref-save').onclick = () => {
+    const ids = [...dlg.querySelectorAll('[data-canvas-pref-site]:checked')].map(x => +x.dataset.canvasPrefSite);
+    const pickedDefault = dlg.querySelector('[data-canvas-default]:checked');
+    const defaultId = pickedDefault && ids.includes(+pickedDefault.dataset.canvasDefault) ? +pickedDefault.dataset.canvasDefault : (ids[0] || null);
+    state.canvasPreferredSiteIds = ids; state.canvasDefaultSiteId = defaultId;
+    saveLayoutSoon(); close();
+  };
+  dlg.querySelectorAll('[data-canvas-pref-site]').forEach(input => input.addEventListener('change', () => {
+    const ids = [...dlg.querySelectorAll('[data-canvas-pref-site]:checked')].map(x => +x.dataset.canvasPrefSite);
+    if (ids.length && (!state.canvasDefaultSiteId || !ids.includes(state.canvasDefaultSiteId))) state.canvasDefaultSiteId = ids[0];
+  }));
+}
+
 function bindGlobal() {
   $$('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
 
@@ -874,6 +1042,14 @@ function bindGlobal() {
     if (btn) { try { await navigator.clipboard.writeText(btn.dataset.copy); btn.textContent = '✓'; setTimeout(() => btn.textContent = '⧉', 800); } catch (_) {} }
   });
   $('#modal-mask').addEventListener('click', e => { if (e.target.id === 'modal-mask') closeModal(); });
+  // Auto-fill the site name from the URL host when the name is still empty.
+  $('#f-url').addEventListener('input', e => {
+    const nameBox = $('#f-name');
+    if (nameBox && !nameBox.value.trim()) {
+      const host = hostnameOf(e.target.value.trim());
+      if (host && host !== e.target.value.trim()) nameBox.value = host;
+    }
+  });
   $('#cred-mask').addEventListener('click', e => { if (e.target.id === 'cred-mask') $('#cred-mask').classList.add('hidden'); });
 
   $('#search').addEventListener('input', e => { state.search = e.target.value; renderDashboard(); });
@@ -887,7 +1063,33 @@ function bindGlobal() {
     const site = state.sites.find(s => s.id === id);
     if (!site) return;
     const act = btn.dataset.act;
-    if (act === 'open') { switchView('canvas'); addWindow(site); }
+    if (act === 'canvas-default') {
+      state.canvasDefaultSiteId = id;
+      state.canvasPreferredSiteIds = state.sites.filter(s => flowNameOf(s) === '画布首选项').map(s => Number(s.id));
+      saveLayoutSoon(); renderDashboard(); renderFlowsSidebar(); return;
+    }
+    if (act === 'canvas-remove') {
+      state.canvasPreferredSiteIds = state.canvasPreferredSiteIds.filter(x => x !== id);
+      if (state.canvasDefaultSiteId === id) state.canvasDefaultSiteId = state.canvasPreferredSiteIds[0] || null;
+      saveLayoutSoon(); renderDashboard(); renderFlowsSidebar(); return;
+    }
+    if (act === 'open') {
+      // Open the card in the context of its own flow: switch to the canvas and
+      // show only this group's windows, keeping other groups' webviews alive but
+      // hidden so they don't reload.
+      const f = flowNameOf(site);
+      state.openingFlow = true;
+      switchView('canvas');
+      Object.values(state.windows).forEach(w => {
+        const show = f === '全部' || f === '默认' || w.flowName === f;
+        w.el.classList.toggle('flow-hidden', !show);
+      });
+      addWindow(site, 0, 0, false);
+      state.activeFlow = f;
+      state.openingFlow = false;
+      renderFlowSelect(); renderFlowsSidebar();
+      layoutTrack(); updateCanvasEmpty(); renderCanvasHint();
+    }
     else if (act === 'edit') openEdit(site);
     else if (act === 'del') {
       const ok = await askDialog({ title: '删除站点', msg: `确定删除「${site.name}」？`, okText: '删除' });
@@ -939,10 +1141,33 @@ function bindGlobal() {
     const open = e.target.closest('[data-flow-open]');
     if (open) openFlowOnCanvas(open.dataset.flowOpen);
   });
-  // canvas bottom-left flow switcher
-  $('#canvas-flow-select').addEventListener('change', e => {
-    state.activeFlow = e.target.value;
-    openFlowOnCanvas(e.target.value);
+  // Corner flow wheel: click an item or use the wheel while hovering the sector.
+  $('#flow-wheel-items').addEventListener('click', e => {
+    const item = e.target.closest('[data-wheel-flow]');
+    if (!item) return;
+    state.activeFlow = item.dataset.wheelFlow;
+    openFlowOnCanvas(state.activeFlow);
+  });
+  $('#canvas-flow-wheel').addEventListener('wheel', e => {
+    const names = state.flows.map(f => f.name).filter(Boolean);
+    if (names.length < 2) return;
+    e.preventDefault();
+    const current = Math.max(0, names.indexOf(state.activeFlow));
+    const next = (current + (e.deltaY > 0 ? 1 : -1) + names.length) % names.length;
+    state.activeFlow = names[next];
+    renderFlowSelect();
+    openFlowOnCanvas(state.activeFlow);
+  }, { passive: false });
+  const wheel = $('#canvas-flow-wheel');
+  wheel.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const names = flowNames();
+    const current = Math.max(0, names.indexOf(state.activeFlow));
+    const next = (current + (e.key === 'ArrowDown' ? 1 : -1) + names.length) % names.length;
+    state.activeFlow = names[next];
+    renderFlowSelect();
+    openFlowOnCanvas(state.activeFlow);
   });
 
   // ---- drag a card onto a flow to move it ----
@@ -958,10 +1183,14 @@ function bindGlobal() {
     if (c) c.classList.remove('dragging');
   });
   document.addEventListener('dragover', e => {
+    const prefBox = e.target.closest('[data-canvas-pref-drop]');
+    if (prefBox) { e.preventDefault(); prefBox.classList.add('drag-over'); e.dataTransfer.dropEffect = 'move'; return; }
     const t = e.target.closest('[data-drop-flow]');
     if (t) { e.preventDefault(); t.classList.add('drag-over'); e.dataTransfer.dropEffect = 'move'; }
   });
   document.addEventListener('dragleave', e => {
+    const prefBox = e.target.closest('[data-canvas-pref-drop]');
+    if (prefBox) prefBox.classList.remove('drag-over');
     const t = e.target.closest('[data-drop-flow]');
     if (t) t.classList.remove('drag-over');
   });
@@ -973,6 +1202,15 @@ function bindGlobal() {
     const id = e.dataTransfer.getData('text/plain');
     const site = state.sites.find(s => s.id === +id);
     if (!site) return;
+    if (t.dataset.canvasPrefDrop) {
+      if (flowNameOf(site) === '画布首选项') return;
+      site.flow = '画布首选项';
+      await window.nextbrowser.update(site);
+      await load();
+      state.activeFlow = '画布首选项';
+      renderFlowsSidebar(); renderDashboard();
+      return;
+    }
     const flow = t.dataset.dropFlow;
     if (flowNameOf(site) === flow) return;
     site.flow = flow === '默认' ? '' : flow;

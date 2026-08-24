@@ -9,3 +9,7 @@ desktop/*.db
 j.txt
 j2.txt
 s.html
+desktop/release/
+desktop/release2/
+desktop/shot.png
+settings_shot.png
